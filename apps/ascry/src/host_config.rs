@@ -193,10 +193,14 @@ mod tests {
 
     #[test]
     fn creates_a_reloadable_non_overwriting_host() {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
         let directory = std::env::temp_dir().join(format!(
             "ascry-host-config-test-{}-{}",
             std::process::id(),
-            std::thread::current().name().unwrap_or("unnamed")
+            nonce,
         ));
         let _ = fs::remove_dir_all(&directory);
         let path = directory.join("host.conf");
