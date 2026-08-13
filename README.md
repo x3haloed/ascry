@@ -61,11 +61,17 @@ cargo run --release --bin ascry -- \
   host-init ~/.config/ascry/host.conf macbook CLIENT_PUBLIC_KEY
 cargo run --release --bin ascry -- \
   doctor host ~/.config/ascry/host.conf
+cargo run --release --bin ascry -- \
+  install-host ~/.config/ascry/host.conf
 ```
 
 `host-init` refuses to overwrite an existing configuration or identity. The
 doctor command resolves the bind address, captures the physical console, opens
 the input backend, and reports the configured device names and capture timing.
+`install-host` copies the currently running optimized binary to a stable
+per-user location and writes a native systemd user unit or macOS LaunchAgent;
+it refuses to overwrite an existing installation and prints the activation
+command.
 
 On an X11 Linux host:
 
@@ -104,21 +110,17 @@ Windows client build; Windows hosting and live Windows validation remain in
 progress. The macOS compatibility host requires Screen Recording and
 Accessibility permission for capture and input respectively.
 
-## Linux host autostart
+## Unattended host autostart
 
-The repository includes a systemd user-service template for development hosts.
-Install an optimized binary and unit with:
+After `host-init` and `doctor host` succeed, install the current optimized
+binary and native per-user service with:
 
 ```sh
-install -Dm755 target/release/ascry ~/.local/bin/ascry
-install -Dm644 packaging/linux/ascry-host.service \
-  ~/.config/systemd/user/ascry-host.service
+cargo run --release --bin ascry -- \
+  install-host ~/.config/ascry/host.conf
 ```
 
-Use `host-init` above instead of installing the example configuration when
-starting fresh. Repeat `authorized_client = DEVICE_NAME PUBLIC_KEY` for each
-personal computer that may connect. Removing a line revokes that device the
-next time the service starts. Then enable the host:
+On Linux, activate the generated systemd user service:
 
 ```sh
 systemctl --user daemon-reload
@@ -126,8 +128,18 @@ systemctl --user enable --now ascry-host.service
 systemctl --user status ascry-host.service
 ```
 
+On macOS, log out and back in or bootstrap the generated LaunchAgent using the
+command printed by `install-host`. Screen Recording and Accessibility access
+must be granted to the stable installed binary, not only to a development
+terminal.
+
+Repeat `authorized_client = DEVICE_NAME PUBLIC_KEY` in `host.conf` for each
+personal computer that may connect. Removing a line revokes that device the
+next time the host process starts.
+
 The service stays available across sequential viewer sessions and restarts if
-the host process fails. This X11 path controls the logged-in physical-console
-session; after a reboot, that graphical session must exist (for example through
-the machine owner's normal login or deliberately configured auto-login).
-Pre-login and monitor-free desktops remain publication-readiness work.
+the host process fails. Current Linux and macOS services control the logged-in
+physical-console session; after a reboot, that graphical session must exist
+(for example through the machine owner's normal login or deliberately
+configured auto-login). Pre-login and monitor-free desktops remain
+publication-readiness work.

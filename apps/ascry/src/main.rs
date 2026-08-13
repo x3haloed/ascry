@@ -8,6 +8,7 @@ use std::time::Instant;
 mod diagnostics;
 mod host_config;
 mod identity;
+mod service;
 mod stream;
 
 #[allow(
@@ -111,6 +112,16 @@ fn main() {
             };
             if let Err(error) = result {
                 eprintln!("host diagnostic failed: {error}");
+                std::process::exit(1);
+            }
+            return;
+        }
+        Some(command) if command == std::ffi::OsStr::new("install-host") => {
+            let Some(config_path) = arguments.next() else {
+                exit_with_usage("install-host requires CONFIG_PATH");
+            };
+            if let Err(error) = service::install(Path::new(&config_path)) {
+                eprintln!("host installation failed: {error}");
                 std::process::exit(1);
             }
             return;
