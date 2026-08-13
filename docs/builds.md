@@ -57,6 +57,12 @@ Run `NEW_BINARY upgrade-installed` to update the stable client application, or
 native host supervisor. Running the command from the installed binary itself is
 rejected because it cannot introduce a new version.
 
+`upgrade-host` preflights the live supervisor registration before staging or
+replacing anything. This prevents a shared client-only binary, an unactivated
+service definition, or a missing scheduled task from being changed before the
+requested restart is known to be available. Use `upgrade-installed` when only
+client launchers are installed.
+
 The updater stages a uniquely named file in the destination directory, applies
 executable permissions on Unix, and runs the staged application's platform
 probe. Failed probes and failed replacements remove the staged file. A passing
@@ -70,3 +76,6 @@ installed hashes. Windows first established that replacing a running image is
 denied. The final workflow validated before stopping Task Scheduler, replaced
 the released image, restarted the host from PID 27024 to PID 20576 in session
 2, left no staged files, and completed an authenticated pointer probe afterward.
+The macOS client-only path was also exercised against a real stable install:
+`upgrade-host` rejected the absent launchd service and left the installed
+binary's SHA-256 unchanged, after which `upgrade-installed` updated it normally.

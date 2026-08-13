@@ -152,7 +152,10 @@ downloaded binary—not the installed copy:
 
 The updater copies beside the destination, executes that exact staged binary as
 a smoke test, and atomically replaces the installed file only after it passes.
-`upgrade-host` then restarts systemd, launchd, or the Windows scheduled task.
+Before changing the shared binary, `upgrade-host` verifies that the systemd,
+launchd, or Windows scheduled-task host is actually registered and running; a
+client-only installation therefore remains untouched. It then restarts that
+supervisor after replacement.
 On Windows it stops the interactive host at the last responsible moment so the
 executable can be replaced, retries while Windows releases its image handle,
 and starts the old host again if replacement fails.

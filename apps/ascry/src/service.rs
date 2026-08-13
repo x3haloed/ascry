@@ -32,6 +32,9 @@ pub fn upgrade_installed(restart_host: bool) -> Result<(), Box<dyn Error>> {
                 "run upgrade-installed from the new Ascry binary, not the installed copy".into(),
             );
         }
+        if restart_host {
+            validate_installed_host()?;
+        }
         let changed = if fs::read(&source)? == fs::read(&destination)? {
             false
         } else {
@@ -173,6 +176,36 @@ fn replace_atomically(staged: &Path, destination: &Path) -> Result<(), Box<dyn E
             .expect("the replacement loop attempted at least once")
             .into())
     }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+fn validate_installed_host() -> Result<(), Box<dyn Error>> {
+    #[cfg(target_os = "linux")]
+    run_checked(
+        Command::new("systemctl").args(["--user", "status", "ascry-host.service"]),
+        "find a running systemd user host; run install-host and activate the service first",
+    )?;
+    #[cfg(target_os = "macos")]
+    {
+        let uid = Command::new("id").arg("-u").output()?;
+        if !uid.status.success() {
+            return Err("could not determine the current macOS user id".into());
+        }
+        let target = format!(
+            "gui/{}/com.ascry.host",
+            String::from_utf8(uid.stdout)?.trim()
+        );
+        run_checked(
+            Command::new("launchctl").args(["print", &target]),
+            "find a loaded launchd host; run install-host and activate the service first",
+        )?;
+    }
+    #[cfg(target_os = "windows")]
+    run_checked(
+        Command::new("schtasks").args(["/Query", "/TN", "AscryHost"]),
+        "find the AscryHost scheduled task; run install-host and register the task first",
+    )?;
+    Ok(())
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
