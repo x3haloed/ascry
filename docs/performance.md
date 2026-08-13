@@ -143,8 +143,13 @@ An authenticated headless input probe then requested normalized center and
 three-quarter pointer positions. The interactive host queried Windows after
 `SendInput` and recorded physical-console positions `(640,360)` and `(959,539)`
 on its 1280×720 desktop. This independently proves live Windows host-side
-pointer injection through the same authenticated session boundary. Keyboard,
-buttons, scrolling, and elevated-window behavior remain broader acceptance work.
+pointer injection through the same authenticated session boundary. A separate
+authenticated probe injected USB HID usage 225 (Left Shift); the host's
+interactive process observed `pressed=true` after `SendInput` and
+`pressed=false` after `ReleaseAll`. This proves the Windows keyboard path and
+its stuck-modifier safety behavior without typing into the owner's active
+application. Buttons, scrolling, character entry across layouts, and
+elevated-window behavior remain broader acceptance work.
 
 The first forced-termination probe showed that `RestartOnFailure` alone did
 not relaunch a killed task, and a repeating logon trigger registered mid-session

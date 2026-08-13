@@ -99,6 +99,7 @@ fn serve_client(
     );
     let mut input = ascry_input::open_physical_console(display)?;
     let mut pointer_observation_attempted = false;
+    let mut observed_key_usage = None;
 
     let host_frame_interval = Duration::from_secs_f64(1.0 / f64::from(target_fps));
     let mut sequence = 0_u64;
@@ -110,17 +111,13 @@ fn serve_client(
             MessageType::Input => {
                 let event = read_input_event(request.as_slice())?;
                 input.apply(event)?;
-                if !pointer_observation_attempted && matches!(event, InputEvent::PointerMove { .. })
-                {
-                    pointer_observation_attempted = true;
-                    std::thread::sleep(Duration::from_millis(20));
-                    if let Some((x, y)) = input.pointer_position()? {
-                        host_log(
-                            log_file,
-                            &format!("remote pointer observed at physical-console x={x} y={y}"),
-                        );
-                    }
-                }
+                observe_input(
+                    event,
+                    input.as_ref(),
+                    &mut pointer_observation_attempted,
+                    &mut observed_key_usage,
+                    log_file,
+                )?;
                 continue;
             }
             MessageType::FrameRequest => read_frame_request(request.as_slice())?,
@@ -162,6 +159,50 @@ fn serve_client(
     }
 }
 
+fn observe_input(
+    event: InputEvent,
+    input: &dyn ascry_input::InputInjector,
+    pointer_attempted: &mut bool,
+    observed_key_usage: &mut Option<u16>,
+    log_file: &mut Option<std::fs::File>,
+) -> Result<(), Box<dyn Error>> {
+    if !*pointer_attempted && matches!(event, InputEvent::PointerMove { .. }) {
+        *pointer_attempted = true;
+        std::thread::sleep(Duration::from_millis(20));
+        if let Some((x, y)) = input.pointer_position()? {
+            host_log(
+                log_file,
+                &format!("remote pointer observed at physical-console x={x} y={y}"),
+            );
+        }
+    }
+    if observed_key_usage.is_none()
+        && let InputEvent::Key {
+            usage,
+            pressed: true,
+        } = event
+    {
+        *observed_key_usage = Some(usage);
+        std::thread::sleep(Duration::from_millis(10));
+        if let Some(pressed) = input.key_pressed(usage)? {
+            host_log(
+                log_file,
+                &format!("remote key observed at physical-console usage={usage} pressed={pressed}"),
+            );
+        }
+    }
+    if matches!(event, InputEvent::ReleaseAll)
+        && let Some(usage) = observed_key_usage.take()
+        && let Some(pressed) = input.key_pressed(usage)?
+    {
+        host_log(
+            log_file,
+            &format!("remote key released at physical-console usage={usage} pressed={pressed}"),
+        );
+    }
+    Ok(())
+}
+
 /// Sends a known pointer position through an authenticated session without a UI.
 ///
 /// This is an interoperability diagnostic for proving that the host's interactive
@@ -185,6 +226,37 @@ pub fn probe_pointer(
     write_input_event(InputEvent::ReleaseAll, &mut message)?;
     channel.send(&message)?;
     println!("authenticated pointer probe sent x={x} y={y} to {address}");
+    Ok(())
+}
+
+/// Presses and releases one key through an authenticated session without a UI.
+///
+/// The release message is sent immediately after the key-down message so the
+/// probe cannot intentionally leave remote modifier state held.
+pub fn probe_key(
+    address: &str,
+    identity: &StaticIdentity,
+    expected_host: &[u8; 32],
+    usage: u16,
+) -> Result<(), Box<dyn Error>> {
+    let stream = TcpStream::connect(address)?;
+    stream.set_nodelay(true)?;
+    let mut channel = SecureChannel::connect(stream, identity)?;
+    channel.require_remote(expected_host)?;
+
+    let mut message = Vec::new();
+    write_input_event(
+        InputEvent::Key {
+            usage,
+            pressed: true,
+        },
+        &mut message,
+    )?;
+    channel.send(&message)?;
+    message.clear();
+    write_input_event(InputEvent::ReleaseAll, &mut message)?;
+    channel.send(&message)?;
+    println!("authenticated key probe sent usage={usage} to {address}");
     Ok(())
 }
 

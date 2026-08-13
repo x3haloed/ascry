@@ -84,6 +84,12 @@ host's own `GetCursorPos` observation recorded `(640,360)` for center and
 `(959,539)` for three quarters on a 1280×720 console. The diagnostic records
 only the first pointer observation per session, avoiding per-event durable logs.
 
+The equivalent keyboard diagnostic used Left Shift (USB HID usage 225), which
+cannot alter application text. Windows reported the injected key down and then
+reported it up after the client's immediate `ReleaseAll`. This verifies both
+authorized keyboard injection and the requirement that a diagnostic session
+cannot deliberately leave a remote modifier held.
+
 The Windows unattended installer follows that rule: it generates an
 interactive-token, least-privilege logon task for the current owner. The task
 contains neither a password nor a SYSTEM identity. Consequently, it begins

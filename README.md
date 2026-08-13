@@ -141,9 +141,11 @@ The Linux viewer was exercised in the real Debian X11 graphical session on
 Windows host was built with MSVC, installed as an interactive-logon task, and
 served its physical console to an authenticated macOS viewer. Authenticated
 pointer probes also moved the Windows physical-console pointer to independently
-observed coordinates. In the reverse direction, the Windows viewer authenticated
-to the Linux host and a touch drag moved the Linux physical-console pointer,
-verifying Windows client viewing and input.
+observed coordinates; a non-destructive Left Shift probe was independently
+observed down and released in the Windows interactive session. In the reverse
+direction, the Windows viewer authenticated to the Linux host and a touch drag
+moved the Linux physical-console pointer, verifying Windows client viewing and
+input.
 The macOS compatibility host requires Screen Recording and Accessibility
 permission for capture and input respectively.
 

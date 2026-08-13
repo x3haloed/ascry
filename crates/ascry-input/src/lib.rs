@@ -41,6 +41,16 @@ pub trait InputInjector {
     fn pointer_position(&self) -> Result<Option<(i32, i32)>, Box<dyn Error>> {
         Ok(None)
     }
+
+    /// Reports whether a USB HID keyboard usage is down on the physical console
+    /// when the backend can observe that state.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the platform cannot query its physical-console key state.
+    fn key_pressed(&self, _usage: u16) -> Result<Option<bool>, Box<dyn Error>> {
+        Ok(None)
+    }
 }
 
 /// Opens the current platform's physical-console input backend.

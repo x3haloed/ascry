@@ -6,11 +6,12 @@ use std::error::Error;
 use ascry_protocol::{InputEvent, PointerButton};
 use windows::Win32::Foundation::POINT;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY,
-    KEYEVENTF_KEYUP, KEYEVENTF_SCANCODE, MOUSE_EVENT_FLAGS, MOUSEEVENTF_ABSOLUTE,
-    MOUSEEVENTF_HWHEEL, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN,
-    MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_MOVE, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP,
-    MOUSEEVENTF_VIRTUALDESK, MOUSEEVENTF_WHEEL, MOUSEINPUT, SendInput,
+    GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT,
+    KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_SCANCODE, MAPVK_VSC_TO_VK_EX,
+    MOUSE_EVENT_FLAGS, MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_HWHEEL, MOUSEEVENTF_LEFTDOWN,
+    MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_MOVE,
+    MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_VIRTUALDESK, MOUSEEVENTF_WHEEL,
+    MOUSEINPUT, MapVirtualKeyW, SendInput,
 };
 use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
 
@@ -124,6 +125,23 @@ impl InputInjector for WindowsInput {
         let mut point = POINT::default();
         unsafe { GetCursorPos(&raw mut point)? };
         Ok(Some((point.x, point.y)))
+    }
+
+    fn key_pressed(&self, usage: u16) -> Result<Option<bool>, Box<dyn Error>> {
+        let Some((scan_code, extended)) = hid_to_scan_code(usage) else {
+            return Ok(None);
+        };
+        let scan_code = if extended {
+            u32::from(scan_code) | 0xe000
+        } else {
+            u32::from(scan_code)
+        };
+        let virtual_key = unsafe { MapVirtualKeyW(scan_code, MAPVK_VSC_TO_VK_EX) };
+        if virtual_key == 0 {
+            return Ok(None);
+        }
+        let state = unsafe { GetAsyncKeyState(i32::try_from(virtual_key)?) };
+        Ok(Some(state < 0))
     }
 }
 
