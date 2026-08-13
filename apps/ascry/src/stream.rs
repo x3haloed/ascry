@@ -314,6 +314,81 @@ pub fn probe_key(
     Ok(())
 }
 
+/// Measures authenticated end-to-end delivery without opening a viewer window.
+///
+/// # Errors
+///
+/// Returns an error for connection, authentication, protocol, codec, or I/O failure.
+pub fn benchmark(
+    address: &str,
+    identity: &StaticIdentity,
+    expected_host: &[u8; 32],
+    frame_count: u16,
+) -> Result<(), Box<dyn Error>> {
+    if frame_count == 0 {
+        return Err("stream benchmark frame count must be greater than zero".into());
+    }
+    let stream = crate::network::connect(address)?;
+    stream.set_nodelay(true)?;
+    let mut channel = SecureChannel::connect(stream, identity)?;
+    channel.require_remote(expected_host)?;
+    let selection = negotiate_media(&mut channel, 60)?;
+    let mut decoder = QoiDecoder;
+    let mut request = Vec::new();
+    let mut round_trip = Vec::with_capacity(usize::from(frame_count));
+    let mut capture = Vec::with_capacity(usize::from(frame_count));
+    let mut encode = Vec::with_capacity(usize::from(frame_count));
+    let mut payload_megabits = 0.0;
+    let started = Instant::now();
+    for _ in 0..frame_count {
+        request.clear();
+        write_frame_request(
+            FrameRequest {
+                target_fps: selection.maximum_fps,
+            },
+            &mut request,
+        )?;
+        let requested_at = Instant::now();
+        channel.send(&request)?;
+        let response = channel.receive()?;
+        round_trip.push(requested_at.elapsed());
+        let mut response = response.as_slice();
+        let header = FrameHeader::read_from(&mut response)?;
+        if response.len() != usize::try_from(header.payload_length)? {
+            return Err("frame response does not match its declared payload length".into());
+        }
+        let _ = decoder.decode(header.codec, header.width, header.height, response)?;
+        capture.push(Duration::from_micros(u64::from(header.capture_micros)));
+        encode.push(Duration::from_micros(u64::from(header.encode_micros)));
+        payload_megabits += f64::from(header.payload_length) * 8.0 / 1_000_000.0;
+    }
+    send_disconnect(&mut channel)?;
+    round_trip.sort_unstable();
+    capture.sort_unstable();
+    encode.sort_unstable();
+    let elapsed = started.elapsed();
+    let frames = f64::from(frame_count);
+    println!("frames: {frame_count}");
+    println!("delivered_fps: {:.2}", frames / elapsed.as_secs_f64());
+    print_duration_percentiles("capture_ms", &capture);
+    print_duration_percentiles("encode_ms", &encode);
+    print_duration_percentiles("request_to_receive_ms", &round_trip);
+    println!(
+        "bandwidth_mbps: {:.2}",
+        payload_megabits / elapsed.as_secs_f64()
+    );
+    Ok(())
+}
+
+fn print_duration_percentiles(label: &str, samples: &[Duration]) {
+    let percentile = |numerator: usize| {
+        let index = (samples.len() - 1) * numerator / 100;
+        samples[index].as_secs_f64() * 1_000.0
+    };
+    println!("{label}_p50: {:.2}", percentile(50));
+    println!("{label}_p95: {:.2}", percentile(95));
+}
+
 fn micros(duration: Duration) -> u32 {
     u32::try_from(duration.as_micros()).unwrap_or(u32::MAX)
 }
