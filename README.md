@@ -373,6 +373,10 @@ application and active keyboard layout, just like local typing.
 `clipboard-paste-probe` exercises the separate UTF-8 clipboard path without a
 viewer. It changes the host clipboard and invokes paste in the focused remote
 application, so use only disposable text and a known-safe focus target.
+The optional `--dismiss-overlay` argument first sends and releases Escape in the
+same authenticated session. It exists for reproducible testing when another
+remote-view product raises a transient notification on connection; because
+Escape can close dialogs or cancel work, the option is never implicit.
 
 `stream-benchmark` accepts optional frame-count and bitrate arguments, making
 the actual encrypted codec path reproducible at a constrained target:

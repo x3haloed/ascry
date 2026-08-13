@@ -601,7 +601,7 @@ fn main() {
         Some(command) if command == std::ffi::OsStr::new("clipboard-paste-probe") => {
             let Some(identity_path) = arguments.next() else {
                 exit_with_usage(
-                    "clipboard-paste-probe requires IDENTITY_PATH EXPECTED_HOST_KEY ADDRESS TEXT",
+                    "clipboard-paste-probe requires IDENTITY_PATH EXPECTED_HOST_KEY ADDRESS TEXT [--dismiss-overlay]",
                 );
             };
             let Some(expected_host) = arguments.next().and_then(|value| value.into_string().ok())
@@ -614,9 +614,25 @@ fn main() {
             let Some(text) = arguments.next().and_then(|value| value.into_string().ok()) else {
                 exit_with_usage("clipboard-paste-probe requires UTF-8 text");
             };
+            let dismiss_overlay = match arguments.next().as_deref() {
+                None => false,
+                Some(value) if value == std::ffi::OsStr::new("--dismiss-overlay") => true,
+                Some(_) => exit_with_usage(
+                    "clipboard-paste-probe accepts only the optional --dismiss-overlay flag",
+                ),
+            };
+            if arguments.next().is_some() {
+                exit_with_usage("clipboard-paste-probe received unexpected trailing arguments");
+            }
             let result = identity::load(Path::new(&identity_path)).and_then(|identity| {
                 let expected_host = identity::parse_public(&expected_host)?;
-                stream::probe_clipboard_text(&address, &identity, &expected_host, &text)
+                stream::probe_clipboard_text(
+                    &address,
+                    &identity,
+                    &expected_host,
+                    &text,
+                    dismiss_overlay,
+                )
             });
             if let Err(error) = result {
                 eprintln!("clipboard paste probe failed: {error}");

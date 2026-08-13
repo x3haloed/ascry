@@ -186,6 +186,15 @@ and a Windows path; an authenticated remote capture confirmed the result. The
 host log records only the payload byte count, not clipboard contents. Existing
 files were not modified or saved.
 
+The same protocol-v5 path was then verified against the installed Debian X11
+host. Its existing NoMachine notification stole focus on every new diagnostic
+connection, so an explicitly requested same-session Escape dismissed that
+overlay before paste. Mousepad received `Ascry Linux clipboard works — café λ
+🚀`; an authenticated capture confirmed the text (the emoji used the desktop's
+missing-glyph fallback). This resolved the earlier blank-document result as
+focus theft rather than clipboard or XTEST failure. The test document remained
+unsaved.
+
 Registration and logon triggers repeat once per minute indefinitely with
 `IgnoreNew`. Registration starts supervision immediately; logon reestablishes
 it after reboot or logout. A healthy host remains singular, while a missing

@@ -797,6 +797,7 @@ pub fn probe_clipboard_text(
     identity: &StaticIdentity,
     expected_host: &[u8; 32],
     text: &str,
+    dismiss_overlay: bool,
 ) -> Result<(), Box<dyn Error>> {
     let stream = crate::network::connect(address)?;
     stream.set_nodelay(true)?;
@@ -804,13 +805,33 @@ pub fn probe_clipboard_text(
     channel.require_remote(expected_host)?;
     negotiate_media(&mut channel, 60)?;
     let mut message = Vec::new();
+    if dismiss_overlay {
+        std::thread::sleep(Duration::from_millis(500));
+        for event in [
+            InputEvent::Key {
+                usage: 0x29,
+                pressed: true,
+            },
+            InputEvent::Key {
+                usage: 0x29,
+                pressed: false,
+            },
+            InputEvent::ReleaseAll,
+        ] {
+            message.clear();
+            write_input_event(event, &mut message)?;
+            channel.send(&message)?;
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    message.clear();
     write_clipboard_text(text, &mut message)?;
     channel.send(&message)?;
     std::thread::sleep(Duration::from_millis(250));
     send_disconnect(&mut channel)?;
     println!(
-        "authenticated clipboard paste probe sent {} UTF-8 bytes to {address}",
-        text.len()
+        "authenticated clipboard paste probe sent {} UTF-8 bytes to {address} dismiss_overlay={dismiss_overlay}",
+        text.len(),
     );
     Ok(())
 }
