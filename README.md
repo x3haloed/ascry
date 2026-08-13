@@ -121,7 +121,11 @@ addresses cannot silently substitute another host. Profile and key creation
 refuse to overwrite existing files. On Unix they are created with owner-only
 permissions. An address can be a DNS name, IPv4 endpoint, or bracketed IPv6
 endpoint; `doctor client` shows every address it currently resolves to without
-opening a remote session.
+opening a remote session. When a name has multiple records, connection attempts
+are bounded and fall through to the next address; IPv4 is tried before IPv6 to
+avoid long stalls from globally advertised but locally unreachable IPv6 records
+common on mixed home and VPN networks. The pinned host key—not address family or
+DNS—is still the authority.
 
 Close the viewer window to disconnect.
 

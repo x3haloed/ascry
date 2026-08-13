@@ -214,7 +214,7 @@ pub fn probe_pointer(
     x: u16,
     y: u16,
 ) -> Result<(), Box<dyn Error>> {
-    let stream = TcpStream::connect(address)?;
+    let stream = crate::network::connect(address)?;
     stream.set_nodelay(true)?;
     let mut channel = SecureChannel::connect(stream, identity)?;
     channel.require_remote(expected_host)?;
@@ -239,7 +239,7 @@ pub fn probe_key(
     expected_host: &[u8; 32],
     usage: u16,
 ) -> Result<(), Box<dyn Error>> {
-    let stream = TcpStream::connect(address)?;
+    let stream = crate::network::connect(address)?;
     stream.set_nodelay(true)?;
     let mut channel = SecureChannel::connect(stream, identity)?;
     channel.require_remote(expected_host)?;
@@ -278,7 +278,7 @@ pub fn view(
 
     use minifb::{Window, WindowOptions};
 
-    let stream = TcpStream::connect(address)?;
+    let stream = crate::network::connect(address)?;
     stream.set_nodelay(true)?;
     let mut channel = SecureChannel::connect(stream, identity)?;
     channel.require_remote(expected_host)?;

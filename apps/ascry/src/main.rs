@@ -9,6 +9,7 @@ mod client_config;
 mod diagnostics;
 mod host_config;
 mod identity;
+mod network;
 mod service;
 mod stream;
 

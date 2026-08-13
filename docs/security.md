@@ -115,3 +115,10 @@ Name resolution does not establish trust: the Noise handshake must still prove
 the exact host key pinned in the profile. `doctor client` resolves and reports
 candidate addresses without connecting, which keeps network diagnosis separate
 from authorization and remote input.
+
+The connector uses a bounded three-second attempt per resolved address and
+falls back when one route is unreachable. IPv4 candidates precede IPv6 to avoid
+operating-system TCP timeouts when home or VPN DNS publishes unusable global
+IPv6 records. This ordering changes availability only: every successful socket
+must still complete Noise authentication against the pinned host key before any
+capture or input message is accepted.
