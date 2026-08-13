@@ -1,5 +1,6 @@
 # Paths are resolved relative to this file.
 identity = host.key
+log = host.log
 authorized_client = macbook REPLACE_WITH_CLIENT_PUBLIC_KEY
 # Repeat with a unique device name to authorize another personal computer:
 # authorized_client = travel-laptop REPLACE_WITH_ANOTHER_PUBLIC_KEY

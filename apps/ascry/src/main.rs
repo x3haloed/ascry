@@ -67,6 +67,7 @@ fn main() {
                     &identity,
                     &authorized_clients,
                     None,
+                    None,
                 )
             });
             if let Err(error) = result {
@@ -146,6 +147,7 @@ fn main() {
                     &identity,
                     &authorized_clients,
                     config.display.as_deref(),
+                    config.log_path.as_deref(),
                 )
             });
             if let Err(error) = result {

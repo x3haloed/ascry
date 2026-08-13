@@ -28,6 +28,13 @@ pub fn host(config_path: &Path) -> Result<(), Box<dyn Error>> {
     println!("resolved_bind_addresses: {}", resolved.len());
     println!("target_fps: {}", config.target_fps);
     println!(
+        "log: {}",
+        config
+            .log_path
+            .as_deref()
+            .map_or("disabled".into(), |path| path.display().to_string())
+    );
+    println!(
         "display: {}",
         config.display.as_deref().unwrap_or("system default")
     );

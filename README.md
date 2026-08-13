@@ -73,6 +73,10 @@ per-user location and writes a native systemd user unit, macOS LaunchAgent, or
 Windows Task Scheduler definition; it refuses to overwrite an existing
 installation and prints the activation command.
 
+Durable configurations created by `host-init` append lifecycle and session
+errors to `host.log` beside the configuration. This makes unattended failures
+inspectable over SSH even when a platform service owns the interactive console.
+
 On an X11 Linux host:
 
 ```sh

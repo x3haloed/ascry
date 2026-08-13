@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 
 pub struct HostConfig {
     pub identity_path: PathBuf,
+    pub log_path: Option<PathBuf>,
     pub authorized_clients: Vec<AuthorizedClient>,
     pub bind_address: String,
     pub target_fps: u32,
@@ -42,7 +43,7 @@ pub fn create(
     }
     let key = super::identity::encode_key(client_key);
     let contents = format!(
-        "# Ascry personal host configuration\nidentity = host.key\nauthorized_client = {client_name} {key}\nbind = 127.0.0.1:4949\ntarget_fps = 30\n{}",
+        "# Ascry personal host configuration\nidentity = host.key\nlog = host.log\nauthorized_client = {client_name} {key}\nbind = 127.0.0.1:4949\ntarget_fps = 30\n{}",
         if cfg!(target_os = "linux") {
             "display = :0\n"
         } else {
@@ -66,6 +67,7 @@ pub fn create(
 
 fn parse(contents: &str, base: &Path) -> Result<HostConfig, Box<dyn Error>> {
     let mut identity_path = None;
+    let mut log_path = None;
     let mut authorized_clients: Vec<AuthorizedClient> = Vec::new();
     let mut bind_address = "127.0.0.1:4949".to_owned();
     let mut target_fps = 30;
@@ -86,6 +88,14 @@ fn parse(contents: &str, base: &Path) -> Result<HostConfig, Box<dyn Error>> {
             "identity" => {
                 let candidate = PathBuf::from(value);
                 identity_path = Some(if candidate.is_absolute() {
+                    candidate
+                } else {
+                    base.join(candidate)
+                });
+            }
+            "log" => {
+                let candidate = PathBuf::from(value);
+                log_path = Some(if candidate.is_absolute() {
                     candidate
                 } else {
                     base.join(candidate)
@@ -128,6 +138,7 @@ fn parse(contents: &str, base: &Path) -> Result<HostConfig, Box<dyn Error>> {
     }
     Ok(HostConfig {
         identity_path: identity_path.ok_or("host config requires identity")?,
+        log_path,
         authorized_clients,
         bind_address,
         target_fps,
@@ -147,13 +158,17 @@ mod tests {
         let key = "11".repeat(32);
         let config = parse(
             &format!(
-                "identity = host.key\nauthorized_client = macbook {key}\nauthorized_client = travel-laptop {}\nbind = 0.0.0.0:4949\ntarget_fps = 60\ndisplay = :0\n",
+                "identity = host.key\nlog = logs/host.log\nauthorized_client = macbook {key}\nauthorized_client = travel-laptop {}\nbind = 0.0.0.0:4949\ntarget_fps = 60\ndisplay = :0\n",
                 "22".repeat(32),
             ),
             Path::new("/etc/ascry"),
         )
         .unwrap();
         assert_eq!(config.identity_path, Path::new("/etc/ascry/host.key"));
+        assert_eq!(
+            config.log_path.as_deref(),
+            Some(Path::new("/etc/ascry/logs/host.log"))
+        );
         assert_eq!(config.bind_address, "0.0.0.0:4949");
         assert_eq!(config.target_fps, 60);
         assert_eq!(config.display.as_deref(), Some(":0"));

@@ -4,6 +4,7 @@ use std::net::TcpListener;
 #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
 use std::net::TcpStream;
 use std::time::{Duration, Instant};
+use std::{fs::OpenOptions, path::Path};
 
 #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
 use ascry_adaptation::{CadenceController, DeliverySample};
@@ -30,12 +31,17 @@ pub fn serve(
     identity: &StaticIdentity,
     authorized_clients: &[AuthorizedPeer<'_>],
     display: Option<&str>,
+    log_path: Option<&Path>,
 ) -> Result<(), Box<dyn Error>> {
     if target_fps == 0 {
         return Err("target frame rate must be greater than zero".into());
     }
     let listener = TcpListener::bind(bind_address)?;
-    println!("host listening on {bind_address}");
+    let mut log_file = match log_path {
+        Some(path) => Some(OpenOptions::new().create(true).append(true).open(path)?),
+        None => None,
+    };
+    host_log(&mut log_file, &format!("host listening on {bind_address}"));
     loop {
         let (client, peer) = listener.accept()?;
         match serve_client(
@@ -46,9 +52,23 @@ pub fn serve(
             authorized_clients,
             display,
         ) {
-            Ok(()) => println!("viewer {peer} disconnected"),
-            Err(error) => eprintln!("viewer {peer} session ended: {error}"),
+            Ok(()) => host_log(&mut log_file, &format!("viewer {peer} disconnected")),
+            Err(error) => host_log(
+                &mut log_file,
+                &format!("viewer {peer} session ended: {error}"),
+            ),
         }
+    }
+}
+
+fn host_log(file: &mut Option<std::fs::File>, message: &str) {
+    println!("{message}");
+    if let Some(file) = file {
+        let timestamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |duration| duration.as_secs());
+        let _ = writeln!(file, "{timestamp} {message}");
+        let _ = file.flush();
     }
 }
 
