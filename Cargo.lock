@@ -44,10 +44,10 @@ dependencies = [
  "ascry-capture",
  "ascry-core",
  "ascry-input",
+ "ascry-media",
  "ascry-protocol",
  "ascry-session",
  "minifb",
- "qoi",
 ]
 
 [[package]]
@@ -70,6 +70,14 @@ dependencies = [
  "core-graphics",
  "x11rb",
  "xkeysym",
+]
+
+[[package]]
+name = "ascry-media"
+version = "0.1.0"
+dependencies = [
+ "ascry-protocol",
+ "qoi",
 ]
 
 [[package]]

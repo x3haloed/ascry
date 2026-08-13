@@ -4,6 +4,7 @@ members = [
     "crates/ascry-capture",
     "crates/ascry-core",
     "crates/ascry-input",
+    "crates/ascry-media",
     "crates/ascry-protocol",
     "crates/ascry-session",
 ]
