@@ -4,6 +4,32 @@ These are dated observations from real hardware, not release targets. Repeat
 the documented commands after changes to capture, representation, transport,
 or rendering.
 
+## 2026-08-13: AC-powered Windows encoder boundary
+
+The Windows handheld was placed on AC power with normal thermals and its Turbo
+power plan active. The current release passed the native workspace tests,
+strict Clippy, and release build before measurement.
+
+An authenticated 1920×1080 Desktop Duplication session delivered 120 frames at
+27.77 fps. Capture p50/p95 was 1.37/5.39 ms, encode p50/p95 was 1.31/4.81 ms,
+and request-to-receive p50/p95 was 34.81/43.66 ms on a mostly static console.
+This confirms that retained GPU capture is comfortably inside a 60 fps capture
+budget.
+
+The deterministic full-motion workload then separated the codec choices:
+
+| Codec | Pipeline fps | Decoded updates/s | Encode p50/p95 | Projected 60 fps wire rate |
+|---|---:|---:|---:|---:|
+| Adaptive QOI | 40.22 | 40.22 | 15.08/15.95 ms | 1492.56 Mbit/s |
+| Software OpenH264 | 14.29 | 7.39 | 61.94/142.22 ms | 25.04 Mbit/s |
+
+The Windows Media Foundation capability probe found two matching activations of
+`AMDh264Encoder` (CLSID `ADC9BC80-0F41-46C6-AB75-D693D793597D`), both explicitly
+D3D11-aware. The duplicate activations are retained as observed runtime evidence;
+selection must tolerate duplicates. This proves a hardware H.264 MFT is available
+and can share the D3D11 device, while the timing data proves that CPU readback and
+software H.264 cannot be the intended high-performance endpoint.
+
 ## 2026-08-13: deterministic full-motion compatibility-codec baseline
 
 `benchmark-media` generates a deterministic frame whose entire 24-bit RGB

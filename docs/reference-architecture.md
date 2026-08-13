@@ -65,6 +65,16 @@ converts BGRA to owned RGB, and clones unchanged frames. A hardware encoder
 must accept the retained D3D11 texture directly rather than treating this CPU
 readback as the high-performance endpoint.
 
+Windows hardware encoders are discovered through `MFTEnumEx` with an NV12 input,
+H.264 output, and `MFT_ENUM_FLAG_HARDWARE`. A candidate is suitable for the
+zero-copy direction only when its transform reports `MF_SA_D3D11_AWARE`; Ascry
+must then associate the capture device through `IMFDXGIDeviceManager`. This is a
+runtime capability decision rather than an AMD-specific compile-time dependency.
+The approach follows Microsoft's [hardware MFT enumeration](https://learn.microsoft.com/en-us/windows/win32/api/mfapi/nf-mfapi-mftenumex),
+[D3D11-aware transform](https://learn.microsoft.com/en-us/windows/win32/medfound/direct3d-aware-mfts),
+and [DXGI device manager](https://learn.microsoft.com/en-us/windows/win32/api/mfobjects/nn-mfobjects-imfdxgidevicemanager)
+contracts.
+
 Input uses `SendInput` with USB HID usages mapped to Set 1 scan codes and
 normalized virtual-desktop pointer coordinates. Microsoft documents that
 `SendInput` is constrained by User Interface Privilege Isolation, so an

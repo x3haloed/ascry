@@ -39,6 +39,13 @@ Measure full-frame capture independently from file, codec, and network costs:
 DISPLAY=:0 cargo run --release --bin ascry -- benchmark-capture 120
 ```
 
+On Windows, enumerate hardware H.264 encoders that accept NV12 input and report
+whether each transform can share a D3D11 device:
+
+```powershell
+ascry.exe probe-hardware-codecs
+```
+
 ## Prototype live viewer
 
 The current prototype streams independently decodable QOI frames over a

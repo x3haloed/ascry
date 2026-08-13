@@ -7,6 +7,7 @@ use std::time::Instant;
 
 mod client_config;
 mod diagnostics;
+mod hardware;
 mod host_config;
 mod identity;
 mod network;
@@ -61,6 +62,13 @@ fn main() {
                 .unwrap_or(20_000_000);
             if let Err(error) = benchmark_h264(width, height, frame_count, bitrate) {
                 eprintln!("H.264 benchmark failed: {error}");
+                std::process::exit(1);
+            }
+            return;
+        }
+        Some(command) if command == std::ffi::OsStr::new("probe-hardware-codecs") => {
+            if let Err(error) = hardware::probe_video_encoders() {
+                eprintln!("hardware codec probe failed: {error}");
                 std::process::exit(1);
             }
             return;
