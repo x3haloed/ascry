@@ -63,6 +63,15 @@ update. The compatibility media representation reads the texture back, converts
 BGRA to owned RGB, and clones unchanged frames. The Windows H.264 source instead
 keeps capture, color conversion, and encoding on the retained D3D11 device.
 
+Each Windows video-worker session holds a thread-scoped
+[`ES_DISPLAY_REQUIRED`](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-setthreadexecutionstate)
+execution-state request. This wakes and retains the physical display while an
+authorized viewer needs Desktop Duplication, then clears the request when that
+session ends. It does not alter the owner's global power plan or request away
+mode/system wakefulness. The client-side `remote-capture` diagnostic applies
+up to two seconds of full and incremental updates because the display and DWM
+can redraw after the first stale black surface.
+
 Windows hardware encoders are discovered through `MFTEnumEx` with an NV12 input,
 H.264 output, and `MFT_ENUM_FLAG_HARDWARE`. A candidate is suitable for the
 zero-copy direction only when its transform reports `MF_SA_D3D11_AWARE`; Ascry

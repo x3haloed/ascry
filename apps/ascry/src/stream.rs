@@ -670,6 +670,54 @@ pub fn probe_key(
     Ok(())
 }
 
+/// Presses and releases a two-key chord through an authenticated session.
+///
+/// Both explicit key-up events and a final `ReleaseAll` are sent so a failed
+/// diagnostic cannot intentionally leave its remote modifier held.
+pub fn probe_key_chord(
+    address: &str,
+    identity: &StaticIdentity,
+    expected_host: &[u8; 32],
+    modifier_usage: u16,
+    key_usage: u16,
+) -> Result<(), Box<dyn Error>> {
+    let stream = crate::network::connect(address)?;
+    stream.set_nodelay(true)?;
+    let mut channel = SecureChannel::connect(stream, identity)?;
+    channel.require_remote(expected_host)?;
+    negotiate_media(&mut channel, 60)?;
+
+    let mut message = Vec::new();
+    for event in [
+        InputEvent::Key {
+            usage: modifier_usage,
+            pressed: true,
+        },
+        InputEvent::Key {
+            usage: key_usage,
+            pressed: true,
+        },
+        InputEvent::Key {
+            usage: key_usage,
+            pressed: false,
+        },
+        InputEvent::Key {
+            usage: modifier_usage,
+            pressed: false,
+        },
+        InputEvent::ReleaseAll,
+    ] {
+        message.clear();
+        write_input_event(event, &mut message)?;
+        channel.send(&message)?;
+    }
+    send_disconnect(&mut channel)?;
+    println!(
+        "authenticated key chord probe sent modifier_usage={modifier_usage} key_usage={key_usage} to {address}"
+    );
+    Ok(())
+}
+
 /// Captures and decodes one authenticated remote physical-console frame.
 ///
 /// # Errors
@@ -688,38 +736,43 @@ pub fn capture_remote(
     channel.require_remote(expected_host)?;
     let selection = negotiate_media(&mut channel, 60)?;
     let mut request = Vec::new();
-    write_frame_request(
-        FrameRequest {
-            target_fps: selection.maximum_fps,
-            target_bitrate_kbps: DEFAULT_VIDEO_BITRATE_KBPS,
-        },
-        &mut request,
-    )?;
-    channel.send(&request)?;
-    let response = channel.receive()?;
-    let mut payload = response.as_slice();
-    let header = FrameHeader::read_from(&mut payload)?;
-    if payload.len() != usize::try_from(header.payload_length)? {
-        return Err("remote frame does not match its declared payload length".into());
-    }
     let mut decoder = media_decoder(selection.mode)?;
-    let update = decoder.decode(header.codec, header.width, header.height, payload)?;
-    let frame = match update {
-        DecodedUpdate::FullRgb { width, height, rgb }
-            if width == header.width && height == header.height =>
-        {
-            RawFrame { width, height, rgb }
+    let mut display_pixels = Vec::new();
+    let mut dimensions = None;
+    for _ in 0..60 {
+        request.clear();
+        write_frame_request(
+            FrameRequest {
+                target_fps: selection.maximum_fps,
+                target_bitrate_kbps: DEFAULT_VIDEO_BITRATE_KBPS,
+            },
+            &mut request,
+        )?;
+        channel.send(&request)?;
+        let response = channel.receive()?;
+        let mut payload = response.as_slice();
+        let header = FrameHeader::read_from(&mut payload)?;
+        if payload.len() != usize::try_from(header.payload_length)? {
+            return Err("remote frame does not match its declared payload length".into());
         }
-        DecodedUpdate::FullRgb { .. } => {
-            return Err("decoded remote frame dimensions changed unexpectedly".into());
+        let update = decoder.decode(header.codec, header.width, header.height, payload)?;
+        apply_decoded_update(&mut display_pixels, header.width, header.height, update)?;
+        dimensions = Some((header.width, header.height));
+        if display_pixels.iter().any(|pixel| *pixel != 0) {
+            break;
         }
-        DecodedUpdate::RegionRgb { .. } => {
-            return Err("remote host sent a region before the initial full frame".into());
-        }
-        DecodedUpdate::Unchanged => {
-            return Err("remote host sent an unchanged marker before the initial frame".into());
-        }
-    };
+    }
+    let (width, height) = dimensions.ok_or("remote host returned no frames")?;
+    if display_pixels.is_empty() {
+        return Err("remote host never supplied an initial full frame".into());
+    }
+    let mut rgb = Vec::with_capacity(display_pixels.len() * 3);
+    for pixel in display_pixels {
+        rgb.push(u8::try_from((pixel >> 16) & 0xff)?);
+        rgb.push(u8::try_from((pixel >> 8) & 0xff)?);
+        rgb.push(u8::try_from(pixel & 0xff)?);
+    }
+    let frame = RawFrame { width, height, rgb };
     let mut message = Vec::new();
     write_input_event(InputEvent::ReleaseAll, &mut message)?;
     channel.send(&message)?;

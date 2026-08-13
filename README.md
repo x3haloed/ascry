@@ -339,6 +339,20 @@ The host's first pointer observation records `video_requests_in_flight`; a
 positive value proves input reached the physical console before the queued
 video work completed. This diagnostic moves the real pointer.
 
+For reproducible visual verification without opening a viewer, capture one
+authenticated, negotiated remote frame to a new PPM file:
+
+```sh
+ascry remote-capture CLIENT_KEY HOST_PUBLIC_KEY HOST:4949 remote-console.ppm
+```
+
+The command refuses to overwrite an existing file and waits through up to two
+seconds of initial black or unchanged frames while applying incremental
+updates. The image contains the owner's desktop and must be protected like a
+screenshot. `key-chord-probe` complements the single-key diagnostic when a
+safe shortcut must be verified; it sends explicit key-up events followed by
+`ReleaseAll`.
+
 `stream-benchmark` accepts optional frame-count and bitrate arguments, making
 the actual encrypted codec path reproducible at a constrained target:
 

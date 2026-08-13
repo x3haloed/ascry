@@ -479,6 +479,22 @@ its stuck-modifier safety behavior without typing into the owner's active
 application. Buttons, scrolling, character entry across layouts, and
 elevated-window behavior remain broader acceptance work.
 
+Later testing found this handheld's idle display returning an initial uniform
+black Desktop Duplication surface even though the interactive host remained
+healthy. A session-scoped Windows display execution request restored the real
+1920×1080 console without changing its power plan; DWM redrew after the first
+stale frame, so the authenticated capture diagnostic now observes up to 60
+receiver-paced frames and applies incremental updates. The resulting image
+showed the desktop and Start menu.
+
+The same session boundary then launched Notepad using authenticated HID events,
+created a new untitled tab with `Ctrl+N`, and entered the 24-character phrase
+`ascry remote input works`. A separate authenticated remote capture visibly
+confirmed the exact text and caret on the physical console. The pre-existing
+Notepad files were left unchanged; the diagnostic text remained unsaved. This
+advances keyboard evidence from modifier-state observation to ordinary
+application control, including a real two-key shortcut and text entry.
+
 The first forced-termination probe showed that `RestartOnFailure` alone did
 not relaunch a killed task, and a repeating logon trigger registered mid-session
 did not begin until a future logon. Adding a matching registration-trigger

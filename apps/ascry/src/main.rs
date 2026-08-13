@@ -533,6 +533,47 @@ fn main() {
             }
             return;
         }
+        Some(command) if command == std::ffi::OsStr::new("key-chord-probe") => {
+            let Some(identity_path) = arguments.next() else {
+                exit_with_usage(
+                    "key-chord-probe requires IDENTITY_PATH EXPECTED_HOST_KEY ADDRESS MODIFIER_USAGE KEY_USAGE",
+                );
+            };
+            let Some(expected_host) = arguments.next().and_then(|value| value.into_string().ok())
+            else {
+                exit_with_usage("key-chord-probe requires the expected host public key");
+            };
+            let Some(address) = arguments.next().and_then(|value| value.into_string().ok()) else {
+                exit_with_usage("key-chord-probe requires a host address");
+            };
+            let Some(modifier_usage) = arguments
+                .next()
+                .and_then(|value| value.to_str()?.parse().ok())
+            else {
+                exit_with_usage("key-chord-probe requires an unsigned modifier HID usage");
+            };
+            let Some(key_usage) = arguments
+                .next()
+                .and_then(|value| value.to_str()?.parse().ok())
+            else {
+                exit_with_usage("key-chord-probe requires an unsigned key HID usage");
+            };
+            let result = identity::load(Path::new(&identity_path)).and_then(|identity| {
+                let expected_host = identity::parse_public(&expected_host)?;
+                stream::probe_key_chord(
+                    &address,
+                    &identity,
+                    &expected_host,
+                    modifier_usage,
+                    key_usage,
+                )
+            });
+            if let Err(error) = result {
+                eprintln!("key chord probe failed: {error}");
+                std::process::exit(1);
+            }
+            return;
+        }
         Some(command) if command == std::ffi::OsStr::new("input-video-probe") => {
             let Some(identity_path) = arguments.next() else {
                 exit_with_usage(

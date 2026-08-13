@@ -156,6 +156,13 @@ reported it up after the client's immediate `ReleaseAll`. This verifies both
 authorized keyboard injection and the requirement that a diagnostic session
 cannot deliberately leave a remote modifier held.
 
+A later application-level probe used the same explicitly authorized identity
+to send `Ctrl+N` and ordinary HID key presses into Notepad. The chord diagnostic
+sends both explicit key-up events and a final `ReleaseAll`; the resulting new
+tab contained exactly `ascry remote input works` in an authenticated remote
+capture. No existing file was edited or saved. Remote captures use create-new
+output semantics because their pixels contain sensitive owner-screen content.
+
 The Windows unattended installer follows that rule: it generates an
 interactive-token, least-privilege logon task for the current owner. The task
 contains neither a password nor a SYSTEM identity. Consequently, it begins
