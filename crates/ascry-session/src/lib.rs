@@ -9,6 +9,7 @@ use subtle::{Choice, ConstantTimeEq as _};
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
 const NOISE_PATTERN: &str = "Noise_XX_25519_ChaChaPoly_BLAKE2s";
+const PAIRING_NOISE_PATTERN: &str = "Noise_XXpsk3_25519_ChaChaPoly_BLAKE2s";
 const NOISE_BUFFER_LENGTH: usize = 65_535;
 const TRANSPORT_CHUNK_LENGTH: usize = 60_000;
 const MESSAGE_MAGIC: [u8; 4] = *b"ASRM";
@@ -137,6 +138,32 @@ impl<S: Read + Write> SecureChannel<S> {
         establish(stream, identity, false)
     }
 
+    /// Establishes an initiating Noise XX session authenticated by a one-time PSK.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for I/O, cryptographic, identity, or PSK failure.
+    pub fn connect_pairing(
+        stream: S,
+        identity: &StaticIdentity,
+        psk: &[u8; 32],
+    ) -> Result<Self, SessionError> {
+        establish_pairing(stream, identity, psk, true)
+    }
+
+    /// Establishes a responding Noise XX session authenticated by a one-time PSK.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for I/O, cryptographic, identity, or PSK failure.
+    pub fn accept_pairing(
+        stream: S,
+        identity: &StaticIdentity,
+        psk: &[u8; 32],
+    ) -> Result<Self, SessionError> {
+        establish_pairing(stream, identity, psk, false)
+    }
+
     #[must_use]
     pub const fn remote_static_key(&self) -> &[u8; 32] {
         &self.remote_static
@@ -251,11 +278,19 @@ impl<S: Read + Write> SecureChannel<S> {
 }
 
 fn establish<S: Read + Write>(
-    mut stream: S,
+    stream: S,
     identity: &StaticIdentity,
     initiator: bool,
 ) -> Result<SecureChannel<S>, SessionError> {
     let builder = noise_builder()?.local_private_key(identity.private_key())?;
+    establish_with_builder(stream, builder, initiator)
+}
+
+fn establish_with_builder<S: Read + Write>(
+    mut stream: S,
+    builder: Builder<'_>,
+    initiator: bool,
+) -> Result<SecureChannel<S>, SessionError> {
     let mut handshake = if initiator {
         builder.build_initiator()?
     } else {
@@ -288,6 +323,19 @@ fn establish<S: Read + Write>(
         transport,
         remote_static,
     })
+}
+
+fn establish_pairing<S: Read + Write>(
+    stream: S,
+    identity: &StaticIdentity,
+    psk: &[u8; 32],
+    initiator: bool,
+) -> Result<SecureChannel<S>, SessionError> {
+    let parameters: NoiseParams = PAIRING_NOISE_PATTERN.parse()?;
+    let builder = Builder::new(parameters)
+        .local_private_key(identity.private_key())?
+        .psk(3, psk)?;
+    establish_with_builder(stream, builder, initiator)
 }
 
 fn noise_builder() -> Result<Builder<'static>, SessionError> {
@@ -387,5 +435,39 @@ mod tests {
         );
         drop(channel);
         server.join().unwrap();
+    }
+
+    #[test]
+    fn pairing_psk_authenticates_and_rejects_the_wrong_invitation() {
+        let server_identity = generate_identity().unwrap();
+        let client_identity = generate_identity().unwrap();
+        let expected_server = *server_identity.public_key();
+        let psk = [0x55; 32];
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let mut channel =
+                SecureChannel::accept_pairing(stream, &server_identity, &psk).unwrap();
+            assert_eq!(channel.receive().unwrap(), b"pair me");
+        });
+        let stream = TcpStream::connect(address).unwrap();
+        let mut channel = SecureChannel::connect_pairing(stream, &client_identity, &psk).unwrap();
+        channel.require_remote(&expected_server).unwrap();
+        channel.send(b"pair me").unwrap();
+        server.join().unwrap();
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server_identity = generate_identity().unwrap();
+        let server = thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            SecureChannel::accept_pairing(stream, &server_identity, &[0x11; 32]).is_err()
+        });
+        let stream = TcpStream::connect(address).unwrap();
+        let mut channel =
+            SecureChannel::connect_pairing(stream, &client_identity, &[0x22; 32]).unwrap();
+        assert!(channel.receive().is_err());
+        assert!(server.join().unwrap());
     }
 }

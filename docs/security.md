@@ -41,7 +41,6 @@ Using disposable identities on the real Debian host and macOS client:
 
 ## Known gaps before alpha
 
-- Public-key exchange is manual; there is no safe in-product pairing ceremony.
 - Private-key storage does not yet use macOS Keychain, Windows credential
   protection, or a Linux secret service.
 - There is no authorization policy per capability; an accepted session is
@@ -50,10 +49,45 @@ Using disposable identities on the real Debian host and macOS client:
 - The macOS viewer sends `ReleaseAll` on focus loss and orderly window close;
   the Linux injector also releases its tracked keys and pointer buttons when
   the session ends unexpectedly.
-- Session rekey policy, denial-of-service controls, audit logging, revocation
-  UX, and downgrade tests are not yet implemented.
+- Session rekey policy, denial-of-service controls, richer audit logging, and
+  downgrade tests are not yet implemented.
 - The application and dependencies have not received an Ascry-specific
   independent security audit.
+
+## One-shot pairing
+
+Pairing is isolated from the routine host listener. `pair-host` creates a fresh
+256-bit secret, prints it only inside an invitation, and opens a user-selected
+listener for at most five minutes and one TCP connection. Pairing uses
+`Noise_XXpsk3_25519_ChaChaPoly_BLAKE2s`; the invitation also pins the expected
+long-lived host static key. The encrypted request carries a constrained device
+name, while the Noise handshake supplies the new client's long-lived public
+key. The host validates and atomically replaces `host.conf`, acknowledges only
+after that durable authorization exists, and reloads the installed host.
+
+The client does not persist its generated private identity or profile until it
+receives the encrypted acknowledgement. A wrong PSK may let the initiator send
+the final Noise handshake record, but the responder rejects it and cannot send
+the acknowledgement; adversarial tests cover this commit boundary. The normal
+host never enters a permissive mode and continues to require its explicit
+authorization set.
+
+An invitation is a short-lived bearer credential. Anyone who obtains it before
+the owner uses it can consume the single attempt and enroll their own key, so it
+must travel through an existing private channel such as local transfer, SSH, or
+the owner's VPN. Pairing currently prioritizes safe explicit enrollment over a
+camera/QR or nearby-device user interface.
+
+`host-revoke` removes a named client through the same validated atomic config
+replacement and reloads the installed host. The parser refuses to remove the
+last authorized client, preventing an accidental host lockout.
+
+On 2026-08-13, the complete flow was exercised between a fresh macOS client
+identity and the real Debian physical-console host: the one-use invitation
+enrolled the client, that client authenticated and received 12 desktop frames,
+revocation reloaded the unattended host, and the same identity was rejected on
+its next connection. The host remained active and its two pre-existing client
+authorizations remained intact.
 
 ## Input safety verification on 2026-08-13
 

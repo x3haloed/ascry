@@ -29,6 +29,15 @@ pub fn create(
     create_profile(path, expected_host, address, "")
 }
 
+pub fn create_with_identity(
+    path: &Path,
+    expected_host: &[u8; 32],
+    address: &str,
+    identity: &ascry_session::StaticIdentity,
+) -> Result<(), Box<dyn Error>> {
+    create_profile_with_identity(path, expected_host, address, "", identity)
+}
+
 pub fn create_ssh(
     path: &Path,
     expected_host: &[u8; 32],
@@ -61,6 +70,18 @@ fn create_profile(
     address: &str,
     extra: &str,
 ) -> Result<ascry_session::StaticIdentity, Box<dyn Error>> {
+    let identity = ascry_session::generate_identity()?;
+    create_profile_with_identity(path, expected_host, address, extra, &identity)?;
+    Ok(identity)
+}
+
+fn create_profile_with_identity(
+    path: &Path,
+    expected_host: &[u8; 32],
+    address: &str,
+    extra: &str,
+    identity: &ascry_session::StaticIdentity,
+) -> Result<(), Box<dyn Error>> {
     if path.exists() {
         return Err(format!("client profile already exists: {}", path.display()).into());
     }
@@ -85,7 +106,7 @@ fn create_profile(
         super::identity::encode_key(expected_host),
     );
     parse(&contents, directory)?;
-    let identity = super::identity::create(&identity_path)?;
+    super::identity::save_new(&identity_path, identity)?;
     let mut options = OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
@@ -96,7 +117,7 @@ fn create_profile(
     let mut file = options.open(path)?;
     file.write_all(contents.as_bytes())?;
     file.flush()?;
-    Ok(identity)
+    Ok(())
 }
 
 fn parse(contents: &str, base: &Path) -> Result<ClientConfig, Box<dyn Error>> {

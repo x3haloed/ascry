@@ -10,6 +10,7 @@ mod diagnostics;
 mod host_config;
 mod identity;
 mod network;
+mod pairing;
 mod service;
 mod stream;
 
@@ -185,6 +186,63 @@ fn main() {
                 Ok(identity) => println!("{}", identity::encode_key(identity.public_key())),
                 Err(error) => {
                     eprintln!("SSH client initialization failed: {error}");
+                    std::process::exit(1);
+                }
+            }
+            return;
+        }
+        Some(command) if command == std::ffi::OsStr::new("pair-host") => {
+            let Some(config_path) = arguments.next() else {
+                exit_with_usage("pair-host requires HOST_CONFIG PAIR_ADDRESS HOST_ADDRESS");
+            };
+            let Some(pair_address) = arguments.next().and_then(|value| value.into_string().ok())
+            else {
+                exit_with_usage("pair-host requires a pairing listener address");
+            };
+            let Some(host_address) = arguments.next().and_then(|value| value.into_string().ok())
+            else {
+                exit_with_usage("pair-host requires the routine host address");
+            };
+            if let Err(error) = pairing::host(Path::new(&config_path), &pair_address, &host_address)
+            {
+                eprintln!("pairing host failed: {error}");
+                std::process::exit(1);
+            }
+            return;
+        }
+        Some(command) if command == std::ffi::OsStr::new("pair") => {
+            let Some(config_path) = arguments.next() else {
+                exit_with_usage("pair requires CLIENT_CONFIG DEVICE_NAME INVITATION");
+            };
+            let Some(device_name) = arguments.next().and_then(|value| value.into_string().ok())
+            else {
+                exit_with_usage("pair requires a device name");
+            };
+            let Some(invitation) = arguments.next().and_then(|value| value.into_string().ok())
+            else {
+                exit_with_usage("pair requires an invitation");
+            };
+            if let Err(error) = pairing::client(Path::new(&config_path), &device_name, &invitation)
+            {
+                eprintln!("pairing failed: {error}");
+                std::process::exit(1);
+            }
+            return;
+        }
+        Some(command) if command == std::ffi::OsStr::new("host-revoke") => {
+            let Some(config_path) = arguments.next() else {
+                exit_with_usage("host-revoke requires HOST_CONFIG DEVICE_NAME");
+            };
+            let Some(device_name) = arguments.next().and_then(|value| value.into_string().ok())
+            else {
+                exit_with_usage("host-revoke requires a device name");
+            };
+            let result = host_config::revoke_client(Path::new(&config_path), &device_name)
+                .and_then(|()| service::reload_host_authorization());
+            match result {
+                Ok(()) => println!("revoked {device_name} and reloaded the installed host"),
+                Err(error) => {
+                    eprintln!("host revocation failed: {error}");
                     std::process::exit(1);
                 }
             }

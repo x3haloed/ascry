@@ -251,8 +251,34 @@ Touch-oriented setup helpers live in `packaging/windows`: `finish-setup.cmd`
 self-elevates only to register and start the least-privilege host task.
 
 Repeat `authorized_client = DEVICE_NAME PUBLIC_KEY` in `host.conf` for each
-personal computer that may connect. Removing a line revokes that device the
-next time the host process starts.
+personal computer that may connect. Revoke a device atomically and reload the
+installed host with:
+
+```sh
+ascry host-revoke ~/.config/ascry/host.conf travel-laptop
+```
+
+To enroll a new owned device without copying public keys or editing the host
+configuration, open a separate one-shot pairing listener on the host:
+
+```sh
+ascry pair-host ~/.config/ascry/host.conf 0.0.0.0:4950 home-host:4949
+```
+
+It prints one `ascry-pair-v1|...` invitation and waits for one connection for at
+most five minutes. Transfer that complete invitation to the new device through
+an existing private channel, then run:
+
+```sh
+ascry pair ~/.config/ascry/home/client.conf travel-laptop 'INVITATION'
+```
+
+The client creates its identity and pinned profile only after the host
+acknowledges the authenticated pairing. The host atomically adds the device and
+reloads its installed service. The invitation contains a bearer secret: do not
+post it publicly. It authorizes only one pairing attempt, expires when the
+command exits, and never changes the normal host listener's rule that a client
+must already be listed.
 
 Hosts default to `media = adaptive-qoi`, which is independently decodable and
 works on weak systems. Set `media = h264` to opt into the current software

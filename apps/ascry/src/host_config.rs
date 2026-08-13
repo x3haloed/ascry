@@ -1,4 +1,5 @@
 use std::error::Error;
+use std::fmt::Write as _;
 use std::fs::{self, OpenOptions};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -66,6 +67,126 @@ pub fn create(
     file.write_all(contents.as_bytes())?;
     file.flush()?;
     Ok(identity)
+}
+
+pub fn authorize_client(
+    path: &Path,
+    client_name: &str,
+    client_key: &[u8; 32],
+) -> Result<(), Box<dyn Error>> {
+    let current = load(path)?;
+    if client_name.is_empty()
+        || client_name.contains(['=', '\r', '\n'])
+        || client_name.contains(char::is_whitespace)
+    {
+        return Err("authorized client names must be one non-empty token without '='".into());
+    }
+    if current
+        .authorized_clients
+        .iter()
+        .any(|client| client.name == client_name || client.key == *client_key)
+    {
+        return Err("client name or public key is already authorized".into());
+    }
+    let mut contents = fs::read_to_string(path)?;
+    if !contents.ends_with('\n') {
+        contents.push('\n');
+    }
+    writeln!(
+        contents,
+        "authorized_client = {client_name} {}",
+        super::identity::encode_key(client_key)
+    )?;
+    parse(&contents, path.parent().unwrap_or_else(|| Path::new(".")))?;
+    write_replacement(path, &contents)
+}
+
+pub fn revoke_client(path: &Path, client_name: &str) -> Result<(), Box<dyn Error>> {
+    let contents = fs::read_to_string(path)?;
+    let mut removed = 0;
+    let mut replacement = String::new();
+    for raw_line in contents.lines() {
+        let line = raw_line.strip_prefix('\u{feff}').unwrap_or(raw_line).trim();
+        let is_target = line
+            .split_once('=')
+            .filter(|(key, _)| key.trim() == "authorized_client")
+            .and_then(|(_, value)| value.trim().split_once(char::is_whitespace))
+            .is_some_and(|(name, _)| name == client_name);
+        if is_target {
+            removed += 1;
+        } else {
+            writeln!(replacement, "{raw_line}")?;
+        }
+    }
+    if removed == 0 {
+        return Err(format!("authorized client '{client_name}' was not found").into());
+    }
+    parse(
+        &replacement,
+        path.parent().unwrap_or_else(|| Path::new(".")),
+    )?;
+    write_replacement(path, &replacement)
+}
+
+fn write_replacement(path: &Path, contents: &str) -> Result<(), Box<dyn Error>> {
+    let temporary = path.with_extension(format!(
+        "pairing-{}-{}.tmp",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)?
+            .as_nanos()
+    ));
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.mode(0o600);
+    }
+    let result = (|| -> Result<(), Box<dyn Error>> {
+        let mut file = options.open(&temporary)?;
+        file.write_all(contents.as_bytes())?;
+        file.flush()?;
+        replace_config(&temporary, path)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&temporary);
+    }
+    result
+}
+
+#[cfg_attr(
+    target_os = "windows",
+    allow(
+        unsafe_code,
+        reason = "audited atomic Win32 config replacement boundary"
+    )
+)]
+fn replace_config(source: &Path, destination: &Path) -> Result<(), Box<dyn Error>> {
+    #[cfg(not(target_os = "windows"))]
+    fs::rename(source, destination)?;
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::ffi::OsStrExt as _;
+        use windows::Win32::Storage::FileSystem::{
+            MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW,
+        };
+        use windows::core::PCWSTR;
+        let source: Vec<_> = source.as_os_str().encode_wide().chain(Some(0)).collect();
+        let destination: Vec<_> = destination
+            .as_os_str()
+            .encode_wide()
+            .chain(Some(0))
+            .collect();
+        unsafe {
+            MoveFileExW(
+                PCWSTR(source.as_ptr()),
+                PCWSTR(destination.as_ptr()),
+                MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+            )?;
+        }
+    }
+    Ok(())
 }
 
 fn parse(contents: &str, base: &Path) -> Result<HostConfig, Box<dyn Error>> {
@@ -254,6 +375,18 @@ mod tests {
             identity.public_key()
         );
         assert!(create(&path, "other", &[0x44; 32]).is_err());
+        super::authorize_client(&path, "travel-laptop", &[0x44; 32]).unwrap();
+        let loaded = super::load(&path).unwrap();
+        assert_eq!(loaded.authorized_clients.len(), 2);
+        assert_eq!(loaded.authorized_clients[1].name, "travel-laptop");
+        assert!(super::authorize_client(&path, "travel-laptop", &[0x55; 32]).is_err());
+        assert!(super::authorize_client(&path, "other", &[0x44; 32]).is_err());
+        super::revoke_client(&path, "travel-laptop").unwrap();
+        let loaded = super::load(&path).unwrap();
+        assert_eq!(loaded.authorized_clients.len(), 1);
+        assert_eq!(loaded.authorized_clients[0].name, "owner-laptop");
+        assert!(super::revoke_client(&path, "travel-laptop").is_err());
+        assert!(super::revoke_client(&path, "owner-laptop").is_err());
         fs::remove_dir_all(directory).unwrap();
     }
 }

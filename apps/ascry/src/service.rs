@@ -205,6 +205,13 @@ fn restart_installed_host() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
+pub fn reload_host_authorization() -> Result<(), Box<dyn Error>> {
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+    return restart_installed_host();
+    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+    Err("host restart is not implemented on this platform".into())
+}
+
 #[cfg(target_os = "windows")]
 fn stop_windows_host() {
     let _ = Command::new("schtasks")

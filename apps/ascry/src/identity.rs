@@ -7,6 +7,11 @@ use ascry_session::StaticIdentity;
 
 pub fn create(path: &Path) -> Result<StaticIdentity, Box<dyn Error>> {
     let identity = ascry_session::generate_identity()?;
+    save_new(path, &identity)?;
+    Ok(identity)
+}
+
+pub fn save_new(path: &Path, identity: &StaticIdentity) -> Result<(), Box<dyn Error>> {
     let encoded = encode_key(identity.private_key());
     let mut options = OpenOptions::new();
     options.write(true).create_new(true);
@@ -19,7 +24,7 @@ pub fn create(path: &Path) -> Result<StaticIdentity, Box<dyn Error>> {
     file.write_all(encoded.as_bytes())?;
     file.write_all(b"\n")?;
     file.flush()?;
-    Ok(identity)
+    Ok(())
 }
 
 pub fn load(path: &Path) -> Result<StaticIdentity, Box<dyn Error>> {
