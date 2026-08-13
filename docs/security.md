@@ -32,6 +32,9 @@ Using disposable identities on the real Debian host and macOS client:
   and was rejected before a frame request was served.
 - The listed client and pinned host established a session and streamed the live
   X11 physical console at the existing 30 fps ceiling.
+- The long-running host rejected an unlisted identity, remained available,
+  accepted the listed client immediately afterward, and remained available
+  again after that viewer disconnected.
 - Static-stream behavior remained approximately 28–30 polls/s, 0.01 Mbit/s,
   and 28–40 ms request-to-render after encryption was introduced.
 

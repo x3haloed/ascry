@@ -81,3 +81,30 @@ the viewer releases all remotely held keys and buttons.
 The prototype adapts ordinary desktop updates by sending a QOI-encoded changed
 region when it is smaller than a complete frame, an unchanged marker for a
 static desktop, and a complete frame when broad changes make that cheaper.
+
+## Linux host autostart
+
+The repository includes a systemd user-service template for development hosts.
+Install an optimized binary, configuration, and unit with:
+
+```sh
+install -Dm755 target/release/ascry ~/.local/bin/ascry
+install -Dm600 packaging/linux/host.conf.example ~/.config/ascry/host.conf
+install -Dm644 packaging/linux/ascry-host.service \
+  ~/.config/systemd/user/ascry-host.service
+```
+
+Create `~/.config/ascry/host.key`, replace the client public key in
+`host.conf`, then enable the host:
+
+```sh
+systemctl --user daemon-reload
+systemctl --user enable --now ascry-host.service
+systemctl --user status ascry-host.service
+```
+
+The service stays available across sequential viewer sessions and restarts if
+the host process fails. This X11 path controls the logged-in physical-console
+session; after a reboot, that graphical session must exist (for example through
+the machine owner's normal login or deliberately configured auto-login).
+Pre-login and monitor-free desktops remain publication-readiness work.

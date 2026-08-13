@@ -17,18 +17,42 @@ pub fn serve(
     target_fps: u32,
     identity: &StaticIdentity,
     authorized_client: &[u8; 32],
+    display: Option<&str>,
 ) -> Result<(), Box<dyn Error>> {
     if target_fps == 0 {
         return Err("target frame rate must be greater than zero".into());
     }
     let listener = TcpListener::bind(bind_address)?;
-    println!("prototype host listening on {bind_address}");
-    let (client, peer) = listener.accept()?;
+    println!("host listening on {bind_address}");
+    loop {
+        let (client, peer) = listener.accept()?;
+        match serve_client(
+            client,
+            peer,
+            target_fps,
+            identity,
+            authorized_client,
+            display,
+        ) {
+            Ok(()) => println!("viewer {peer} disconnected"),
+            Err(error) => eprintln!("viewer {peer} session ended: {error}"),
+        }
+    }
+}
+
+fn serve_client(
+    client: std::net::TcpStream,
+    peer: std::net::SocketAddr,
+    target_fps: u32,
+    identity: &StaticIdentity,
+    authorized_client: &[u8; 32],
+    display: Option<&str>,
+) -> Result<(), Box<dyn Error>> {
     client.set_nodelay(true)?;
     let mut channel = SecureChannel::accept(client, identity)?;
     channel.require_remote(authorized_client)?;
     println!("authorized viewer connected from {peer}");
-    let mut input = ascry_input::open_physical_console(None)?;
+    let mut input = ascry_input::open_physical_console(display)?;
 
     let frame_interval = Duration::from_secs_f64(1.0 / f64::from(target_fps));
     let mut sequence = 0_u64;
@@ -51,7 +75,7 @@ pub fn serve(
         }
         let frame_started = Instant::now();
         previous_frame_started = Some(frame_started);
-        let frame = ascry_capture::capture_physical_console(None)?;
+        let frame = ascry_capture::capture_physical_console(display)?;
         let captured_at = Instant::now();
         let (codec, payload) = encode_frame_update(
             previous_frame.as_ref(),

@@ -2,6 +2,19 @@
 /target/
 **/target/
 
+# Endpoint identities and machine-local host configuration
+*.key
+/host.conf
+/.config/
+
+# Installer/package output
+/dist/
+*.dmg
+*.msi
+*.AppImage
+*.deb
+*.rpm
+
 # Local performance-instrumentation output
 *.profraw
 perf.data

@@ -1,0 +1,12 @@
+[Unit]
+Description=Ascry personal remote desktop host
+After=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/ascry serve-config %h/.config/ascry/host.conf
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=default.target

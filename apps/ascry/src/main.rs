@@ -5,6 +5,7 @@ use std::io::{BufWriter, Write as _};
 use std::path::Path;
 use std::time::Instant;
 
+mod host_config;
 mod identity;
 mod stream;
 
@@ -54,7 +55,33 @@ fn main() {
                 .unwrap_or(30);
             let result = identity::load(Path::new(&identity_path)).and_then(|identity| {
                 let authorized_client = identity::parse_public(&authorized_client)?;
-                stream::serve(&bind_address, target_fps, &identity, &authorized_client)
+                stream::serve(
+                    &bind_address,
+                    target_fps,
+                    &identity,
+                    &authorized_client,
+                    None,
+                )
+            });
+            if let Err(error) = result {
+                eprintln!("host failed: {error}");
+                std::process::exit(1);
+            }
+            return;
+        }
+        Some(command) if command == std::ffi::OsStr::new("serve-config") => {
+            let Some(config_path) = arguments.next() else {
+                exit_with_usage("serve-config requires CONFIG_PATH");
+            };
+            let result = host_config::load(Path::new(&config_path)).and_then(|config| {
+                let identity = identity::load(&config.identity_path)?;
+                stream::serve(
+                    &config.bind_address,
+                    config.target_fps,
+                    &identity,
+                    &config.authorized_client,
+                    config.display.as_deref(),
+                )
             });
             if let Err(error) = result {
                 eprintln!("host failed: {error}");
