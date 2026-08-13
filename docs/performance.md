@@ -122,3 +122,14 @@ that process was outside the interactive desktop. The installed Task Scheduler
 host ran in session 2 as the logged-in owner and captured successfully, which
 validates the intended Windows session boundary. Live Windows input injection
 and Windows-as-viewer behavior remain separate acceptance gates.
+
+### Windows viewer to Linux host
+
+The native Windows viewer subsequently authenticated as the explicitly
+authorized `windows-handheld` identity to the Linux X11 host through an
+automatically managed SSH loopback tunnel. The viewer and tunnel both ran in
+the Windows owner's interactive session while the Linux systemd user host
+reported the named authorization and retained the active encrypted stream.
+With the viewer focused, a touch drag moved the independently observed Linux
+physical-console pointer from `(765,273)` to `(763,248)`. This proves Windows
+client session interoperability for both viewing and remote pointer input.

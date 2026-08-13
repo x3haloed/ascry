@@ -108,7 +108,9 @@ The Linux viewer was exercised in the real Debian X11 graphical session on
 2026-08-13. Linux and macOS host/client roles are live-verified. A native
 Windows host was built with MSVC, installed as an interactive-logon task, and
 served its physical console to an authenticated macOS viewer. Live Windows
-input and Windows-as-viewer verification remain explicit acceptance gates.
+host-side input remains an explicit acceptance gate. In the reverse direction,
+the Windows viewer authenticated to the Linux host and a touch drag moved the
+Linux physical-console pointer, verifying Windows client viewing and input.
 The macOS compatibility host requires Screen Recording and Accessibility
 permission for capture and input respectively.
 
@@ -139,6 +141,9 @@ On Windows, run the printed `schtasks /Create` command. The generated task
 starts at the owner's interactive logon without elevation, so it can reach the
 physical console while preserving Windows' integrity boundary. It stores no
 account password and does not run as SYSTEM.
+
+Touch-oriented setup helpers live in `packaging/windows`: `finish-setup.cmd`
+self-elevates only to register and start the least-privilege host task.
 
 Repeat `authorized_client = DEVICE_NAME PUBLIC_KEY` in `host.conf` for each
 personal computer that may connect. Removing a line revokes that device the
