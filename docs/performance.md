@@ -105,6 +105,16 @@ satisfy the Moonlight-class performance invariant. The reference path is an
 explicit host opt-in; weak hosts retain adaptive QOI by default, and native
 hardware encoders should implement the same H.264 media family.
 
+The software path was then deployed to the real Debian host and selected in an
+authenticated macOS-client session. At its 1024×768 console, 120 frames
+delivered at 17.46 fps with capture at 18.18 / 18.94 ms p50/p95, encode at
+23.00 / 23.91 ms, request-to-receive at 50.51 / 63.70 ms, and 0.02 Mbit/s on
+the mostly static screen. The same host restored to adaptive QOI delivered
+27.36 fps in a 30-frame confirmation run. H.264 therefore works across the real
+wire and dramatically suppresses redundant bandwidth, but is the wrong routine
+default on this CPU-only host. Its installed configuration was restored to
+`media = adaptive-qoi` after the bounded experiment.
+
 ## 2026-08-13: Linux X11 host to macOS viewer
 
 ### Environment
