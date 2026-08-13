@@ -30,6 +30,30 @@ paths must rerun this command (or a codec-specific equivalent) and report p95
 encode/decode time and projected 60 fps bandwidth rather than only visual
 smoothness.
 
+The identical optimized benchmark was then run on both real remote hosts:
+
+| Host | Overall | Encode p50 / p95 | Decode p50 / p95 | Projected 1080p60 wire rate |
+| --- | ---: | ---: | ---: | ---: |
+| Windows handheld, AMD Radeon | 31.92 fps | 17.73 / 20.66 ms | 6.82 / 7.21 ms | 1492.56 Mbit/s |
+| Debian host, ASPEED framebuffer | 15.84 fps | 34.65 / 35.95 ms | 11.05 / 14.82 ms | 1492.56 Mbit/s |
+
+All three machines independently show the same conclusion: the QOI decode
+fallback is viable, while full-motion encode and bandwidth require a video
+fast path. The Windows AMD host is the first practical hardware capture/encode
+target; the ASPEED Linux host has no render node or VA-API encoder and must
+retain a CPU compatibility path.
+
+### Negotiated-media deployment follow-up
+
+Protocol v3 added an authenticated receiver offer and host selection for
+adaptive QOI, H.264, HEVC, and AV1 families plus resolution and cadence limits.
+Only QOI is advertised by current implementations. Native workspace tests,
+strict Clippy, release builds, and atomic host upgrades passed on Linux and
+Windows. Safe authenticated key probes from macOS then produced
+`media_mode=AdaptiveQoi maximum_fps=30`; both physical-console hosts logged the
+same selection and a graceful disconnect. This proves the negotiation boundary
+on both deployed host platforms before a hardware codec occupies it.
+
 ## 2026-08-13: Linux X11 host to macOS viewer
 
 ### Environment
