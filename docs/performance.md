@@ -123,6 +123,13 @@ host ran in session 2 as the logged-in owner and captured successfully, which
 validates the intended Windows session boundary. Live Windows input injection
 and Windows-as-viewer behavior remain separate acceptance gates.
 
+The first forced-termination probe showed that `RestartOnFailure` alone did
+not relaunch a killed task, and a repeating logon trigger registered mid-session
+did not begin until a future logon. Adding a matching registration-trigger
+repetition resolved the gap: PID 22508 was force-terminated at 13:12:30 and
+Task Scheduler launched replacement PID 10216 in interactive session 2 at
+13:13:01, without user action.
+
 ### Windows viewer to Linux host
 
 The native Windows viewer subsequently authenticated as the explicitly

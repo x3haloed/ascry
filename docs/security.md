@@ -84,7 +84,8 @@ contains neither a password nor a SYSTEM identity. Consequently, it begins
 only after that owner has logged in and cannot control elevated application
 windows.
 
-The logon trigger repeats once per minute indefinitely with `IgnoreNew`. This
-does not create additional host processes while one is healthy, but it restores
-a missing process after abrupt termination. `RestartOnFailure` remains a
+Registration and logon triggers repeat once per minute indefinitely with
+`IgnoreNew`. Registration starts supervision immediately; logon reestablishes
+it after reboot or logout. A healthy host remains singular, while a missing
+process can be restored on a later repetition. `RestartOnFailure` remains a
 secondary recovery mechanism rather than the sole supervisor.
