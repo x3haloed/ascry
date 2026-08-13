@@ -42,6 +42,14 @@ fn main() {
             }
             return;
         }
+        Some(command) if command == std::ffi::OsStr::new("benchmark-d3d11-capture") => {
+            let frame_count = parse_benchmark_argument(&mut arguments, 120);
+            if let Err(error) = benchmark_d3d11_capture(frame_count) {
+                eprintln!("D3D11 capture benchmark failed: {error}");
+                std::process::exit(1);
+            }
+            return;
+        }
         Some(command) if command == std::ffi::OsStr::new("benchmark-media") => {
             let width = parse_benchmark_argument(&mut arguments, 1920);
             let height = parse_benchmark_argument(&mut arguments, 1080);
@@ -598,6 +606,44 @@ fn benchmark_capture(frame_count: u32) -> Result<(), Box<dyn std::error::Error>>
     println!("raw_megabits_per_second: {raw_megabits_per_second:.2}");
     println!("checksum: {checksum:016x}");
     Ok(())
+}
+
+fn benchmark_d3d11_capture(frame_count: u16) -> Result<(), Box<dyn std::error::Error>> {
+    #[cfg(not(target_os = "windows"))]
+    return {
+        let _ = frame_count;
+        Err("D3D11 capture benchmarking is available only on Windows".into())
+    };
+
+    #[cfg(target_os = "windows")]
+    {
+        if frame_count == 0 {
+            return Err("D3D11 capture frame count must be greater than zero".into());
+        }
+        let mut capture = ascry_capture::open_d3d11_physical_console()?;
+        let backend = capture.backend_name();
+        let started = std::time::Instant::now();
+        let mut changed = 0_u16;
+        let mut dimensions = None;
+        for _ in 0..frame_count {
+            let frame = capture.capture_d3d11()?;
+            dimensions = Some((frame.width, frame.height));
+            changed += u16::from(frame.changed);
+            std::hint::black_box((&frame.device, &frame.texture));
+        }
+        let elapsed = started.elapsed();
+        let (width, height) = dimensions.ok_or("D3D11 capture produced no frame")?;
+        println!("capture_backend: {backend}");
+        println!("dimensions: {width}x{height}");
+        println!("frames: {frame_count}");
+        println!("changed_frames: {changed}");
+        println!(
+            "capture_fps: {:.2}",
+            f64::from(frame_count) / elapsed.as_secs_f64()
+        );
+        println!("elapsed_ms: {:.2}", elapsed.as_secs_f64() * 1_000.0);
+        Ok(())
+    }
 }
 
 fn parse_benchmark_argument(arguments: &mut std::env::ArgsOs, default: u16) -> u16 {

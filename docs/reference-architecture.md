@@ -84,6 +84,14 @@ while `D3D11_SUBRESOURCE_DATA` was stable. This result narrows the remaining liv
 path to GPU color conversion and capture-surface ownership rather than encoder
 availability or throughput.
 
+Desktop Duplication is session-scoped on the Windows test system. A probe
+launched through OpenSSH under the same owner account returns
+`DXGI_ERROR_NOT_CURRENTLY_AVAILABLE`; stopping the interactive Ascry task does
+not change that result. The interactive-logon scheduled task can acquire and
+stream the same console. Consequently, live native-capture verification belongs
+inside the installed interactive host, while SSH remains suitable for builds,
+configuration, logs, and session-independent codec probes.
+
 Input uses `SendInput` with USB HID usages mapped to Set 1 scan codes and
 normalized virtual-desktop pointer coordinates. Microsoft documents that
 `SendInput` is constrained by User Interface Privilege Isolation, so an

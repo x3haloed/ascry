@@ -74,6 +74,10 @@ pub(super) fn open(display: Option<&str>) -> Result<Box<dyn CaptureSource>, Box<
     open_gdi()
 }
 
+pub(super) fn open_d3d11() -> Result<Box<dyn crate::D3d11CaptureSource>, Box<dyn Error>> {
+    Ok(Box::new(dxgi::DxgiCapture::open()?))
+}
+
 fn open_gdi() -> Result<Box<dyn CaptureSource>, Box<dyn Error>> {
     unsafe {
         let origin_x = GetSystemMetrics(SM_XVIRTUALSCREEN);

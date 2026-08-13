@@ -34,6 +34,40 @@ pub trait CaptureSource {
     fn backend_name(&self) -> &'static str;
 }
 
+/// A retained Windows GPU frame for media backends that can avoid CPU readback.
+#[cfg(target_os = "windows")]
+pub struct D3d11CaptureFrame {
+    pub device: ::windows::Win32::Graphics::Direct3D11::ID3D11Device,
+    pub texture: ::windows::Win32::Graphics::Direct3D11::ID3D11Texture2D,
+    pub width: u16,
+    pub height: u16,
+    pub changed: bool,
+}
+
+/// Windows capture extension used only by GPU-native media implementations.
+#[cfg(target_os = "windows")]
+pub trait D3d11CaptureSource {
+    /// Acquires the newest Desktop Duplication resource without mapping it to the CPU.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when Desktop Duplication loses the console or GPU resource.
+    fn capture_d3d11(&mut self) -> Result<D3d11CaptureFrame, Box<dyn Error>>;
+
+    /// Stable diagnostic name for the GPU-native backend.
+    fn backend_name(&self) -> &'static str;
+}
+
+/// Opens Desktop Duplication without falling back to a CPU-only backend.
+///
+/// # Errors
+///
+/// Returns an error when the physical console cannot provide Desktop Duplication.
+#[cfg(target_os = "windows")]
+pub fn open_d3d11_physical_console() -> Result<Box<dyn D3d11CaptureSource>, Box<dyn Error>> {
+    windows::open_d3d11()
+}
+
 /// Opens a reusable capture source for the active physical console.
 ///
 /// # Errors
