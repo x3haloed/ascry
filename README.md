@@ -105,10 +105,11 @@ region when it is smaller than a complete frame, an unchanged marker for a
 static desktop, and a complete frame when broad changes make that cheaper.
 
 The Linux viewer was exercised in the real Debian X11 graphical session on
-2026-08-13. Current implemented roles are Linux and macOS host/client plus a
-Windows client build; Windows hosting and live Windows validation remain in
-progress. The macOS compatibility host requires Screen Recording and
-Accessibility permission for capture and input respectively.
+2026-08-13. Linux and macOS host/client roles are live-verified. Windows now
+has native host capture/input and client code under native CI, but remains
+explicitly unverified until exercised on the Windows test machine. The macOS
+compatibility host requires Screen Recording and Accessibility permission for
+capture and input respectively.
 
 ## Unattended host autostart
 

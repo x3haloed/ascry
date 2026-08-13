@@ -6,6 +6,8 @@ use ascry_protocol::InputEvent;
 
 #[cfg(target_os = "macos")]
 mod macos;
+#[cfg(target_os = "windows")]
+mod windows;
 #[cfg(target_os = "linux")]
 mod x11;
 
@@ -46,7 +48,12 @@ pub fn open_physical_console(
         Ok(Box::new(macos::MacOsInput::open(display)?))
     }
 
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    #[cfg(target_os = "windows")]
+    {
+        Ok(Box::new(windows::WindowsInput::open(display)?))
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
     {
         let _ = display;
         Err("physical-console input is not implemented on this platform".into())

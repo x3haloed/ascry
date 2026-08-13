@@ -31,6 +31,22 @@ only schedules capture and presents explicit full/region updates. Native
 hardware codecs can therefore replace media representation without taking a
 dependency on the Noise session or minifb viewer.
 
+### Windows compatibility path
+
+The first Windows host backend uses the documented GDI desktop-capture path:
+`BitBlt` copies the virtual desktop, including layered windows via `CAPTUREBLT`,
+into a top-down 32-bit DIB. This is an intentionally broad compatibility
+fallback analogous to X11 `GetImage`, not the high-performance design. Desktop
+Duplication or Windows Graphics Capture can later implement the same capture
+boundary and provide GPU surfaces and dirty metadata.
+
+Input uses `SendInput` with USB HID usages mapped to Set 1 scan codes and
+normalized virtual-desktop pointer coordinates. Microsoft documents that
+`SendInput` is constrained by User Interface Privilege Isolation, so an
+ordinary Ascry host cannot inject into applications running at a higher
+integrity level. See [Microsoft's GDI capture example](https://learn.microsoft.com/en-us/windows/win32/gdi/capturing-an-image)
+and [`SendInput` reference](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-sendinput).
+
 ### Adaptation
 
 Moonlight tracks recent and peak bandwidth in time buckets. RustDesk's

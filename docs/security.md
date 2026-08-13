@@ -71,3 +71,9 @@ On macOS, a live native test moved the pointer to a requested coordinate and
 restored its original position. This also confirmed Accessibility permission
 for the development process. Screen capture was separately verified against
 the physical console at 2560×1440.
+
+The Windows input backend uses `SendInput`, which Windows restricts through
+User Interface Privilege Isolation. It can inject only into applications at an
+equal or lower integrity level. Elevating the unattended host merely to bypass
+that boundary is not an acceptable default; elevated-management behavior must
+be designed and authorized explicitly.

@@ -4,6 +4,8 @@ use std::error::Error;
 
 #[cfg(target_os = "macos")]
 mod macos;
+#[cfg(target_os = "windows")]
+mod windows;
 #[cfg(target_os = "linux")]
 mod x11;
 
@@ -35,7 +37,12 @@ pub fn capture_physical_console(display: Option<&str>) -> Result<Frame, Box<dyn 
         macos::capture(display)
     }
 
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    #[cfg(target_os = "windows")]
+    {
+        windows::capture(display)
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
     {
         let _ = display;
         Err("physical-console capture is not implemented on this platform".into())

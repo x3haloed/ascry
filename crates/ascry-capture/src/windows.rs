@@ -1,0 +1,152 @@
+#![allow(unsafe_code, reason = "audited Win32 GDI ownership boundary")]
+
+use std::error::Error;
+use std::ffi::c_void;
+
+use windows::Win32::Graphics::Gdi::{
+    BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BitBlt, CAPTUREBLT, CreateCompatibleDC, CreateDIBSection,
+    DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC, HBITMAP, HDC, HGDIOBJ, ReleaseDC, SRCCOPY,
+    SelectObject,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    GetSystemMetrics, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
+};
+
+use crate::Frame;
+
+struct ScreenDc(HDC);
+
+impl Drop for ScreenDc {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = ReleaseDC(None, self.0);
+        }
+    }
+}
+
+struct MemoryDc(HDC);
+
+impl Drop for MemoryDc {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = DeleteDC(self.0);
+        }
+    }
+}
+
+struct SelectedBitmap {
+    dc: HDC,
+    bitmap: HBITMAP,
+    previous: HGDIOBJ,
+}
+
+impl Drop for SelectedBitmap {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = SelectObject(self.dc, self.previous);
+            let _ = DeleteObject(HGDIOBJ(self.bitmap.0));
+        }
+    }
+}
+
+pub fn capture(display: Option<&str>) -> Result<Frame, Box<dyn Error>> {
+    if display.is_some() {
+        return Err("named displays are not implemented by the Windows capture backend".into());
+    }
+    unsafe {
+        let origin_x = GetSystemMetrics(SM_XVIRTUALSCREEN);
+        let origin_y = GetSystemMetrics(SM_YVIRTUALSCREEN);
+        let width = GetSystemMetrics(SM_CXVIRTUALSCREEN);
+        let height = GetSystemMetrics(SM_CYVIRTUALSCREEN);
+        if width <= 0 || height <= 0 {
+            return Err("Windows reported an empty virtual desktop".into());
+        }
+        let frame_width = u16::try_from(width)?;
+        let frame_height = u16::try_from(height)?;
+        let screen = ScreenDc(GetDC(None));
+        if screen.0.0.is_null() {
+            return Err("GetDC failed for the Windows desktop".into());
+        }
+        let memory = MemoryDc(CreateCompatibleDC(Some(screen.0)));
+        if memory.0.0.is_null() {
+            return Err("CreateCompatibleDC failed for the Windows desktop".into());
+        }
+        let info = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: u32::try_from(std::mem::size_of::<BITMAPINFOHEADER>())?,
+                biWidth: width,
+                biHeight: -height,
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB.0,
+                ..BITMAPINFOHEADER::default()
+            },
+            ..BITMAPINFO::default()
+        };
+        let mut bits: *mut c_void = std::ptr::null_mut();
+        let bitmap = CreateDIBSection(
+            Some(screen.0),
+            &raw const info,
+            DIB_RGB_COLORS,
+            &raw mut bits,
+            None,
+            0,
+        )?;
+        if bits.is_null() {
+            let _ = DeleteObject(HGDIOBJ(bitmap.0));
+            return Err("CreateDIBSection returned no pixel storage".into());
+        }
+        let previous = SelectObject(memory.0, HGDIOBJ(bitmap.0));
+        if previous.0.is_null() {
+            let _ = DeleteObject(HGDIOBJ(bitmap.0));
+            return Err("SelectObject failed for the Windows capture bitmap".into());
+        }
+        let _selected = SelectedBitmap {
+            dc: memory.0,
+            bitmap,
+            previous,
+        };
+        BitBlt(
+            memory.0,
+            0,
+            0,
+            width,
+            height,
+            Some(screen.0),
+            origin_x,
+            origin_y,
+            SRCCOPY | CAPTUREBLT,
+        )?;
+        let pixel_count = usize::from(frame_width)
+            .checked_mul(usize::from(frame_height))
+            .ok_or("Windows desktop dimensions overflow")?;
+        let bgra = std::slice::from_raw_parts(bits.cast::<u8>(), pixel_count * 4);
+        let rgb = bgra_to_rgb(bgra);
+        Ok(Frame {
+            width: frame_width,
+            height: frame_height,
+            rgb,
+        })
+    }
+}
+
+fn bgra_to_rgb(bgra: &[u8]) -> Vec<u8> {
+    let mut rgb = Vec::with_capacity(bgra.len() / 4 * 3);
+    for pixel in bgra.chunks_exact(4) {
+        rgb.extend_from_slice(&[pixel[2], pixel[1], pixel[0]]);
+    }
+    rgb
+}
+
+#[cfg(test)]
+mod tests {
+    use super::bgra_to_rgb;
+
+    #[test]
+    fn converts_windows_bgra_pixels_to_wire_rgb() {
+        assert_eq!(
+            bgra_to_rgb(&[3, 2, 1, 255, 30, 20, 10, 0]),
+            [1, 2, 3, 10, 20, 30]
+        );
+    }
+}
