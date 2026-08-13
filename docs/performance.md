@@ -54,9 +54,34 @@ textures through the D3D11 video processor from BGRA to NV12 in 55.53 ms, or
 remaining requests intentionally exercised the retained latest surface. The
 conversion output is a default-usage NV12 texture carrying both render-target
 and video-encoder bind flags, so the measured path requires neither CPU mapping
-nor a second graphics device. This removes color conversion as a plausible
-60 fps bottleneck; live Media Foundation integration remains necessary before
-the result represents an end-to-end stream.
+nor a second graphics device. This removed color conversion as a plausible
+60 fps bottleneck and cleared the way for the following live integration.
+
+The production Windows H.264 backend now retains this same-device conversion
+path and an asynchronous AMD Media Foundation transform across every frame in a
+session. It uses a rotating eight-surface NV12 pool, bounds the GOP to two
+seconds, and primes each fresh connection until the bitstream contains SPS,
+PPS, and an IDR. AMD's valid Main-profile output exposed an interoperability
+limit in the bundled OpenH264 decoder: FFmpeg decoded the captured seven-frame
+Annex-B stream without errors while OpenH264 rejected frame six. Selecting
+Baseline profile resolved that mismatch without leaving hardware encode.
+
+Three consecutive fresh authenticated macOS-to-Windows sessions then decoded
+all 30 frames. Median hardware encode was 5.55–5.85 ms and p95 was
+7.57–11.13 ms. A longer 120-frame run delivered 24.22 responses/s under the
+current 30 fps receiver-paced transport, with 0.02/0.17 ms capture p50/p95,
+5.64/8.38 ms encode, 25.10/50.20 ms request-to-receive, and 16.15 Mbit/s. The
+encoder is comfortably inside a 1080p60 compute budget, while transport cadence
+and the current high fixed bitrate remain the next performance/adaptation work.
+The installed host was restored to Adaptive QOI after the bounded experiment;
+a 30-frame confirmation delivered 26.66 fps and 1.19 Mbit/s on the mostly
+static console.
+
+For independent decoder diagnosis, set `ASCRY_MEDIA_DUMP` to a new local path
+when running `stream-benchmark`. The client appends the decrypted encoded access
+units it receives, allowing tools such as FFmpeg to validate the elementary
+stream. The dump contains screen content and must be protected or deleted like
+a recording; the variable is intentionally opt-in and is ignored by viewers.
 
 ## 2026-08-13: deterministic full-motion compatibility-codec baseline
 

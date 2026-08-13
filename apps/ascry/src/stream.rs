@@ -1,4 +1,5 @@
 use std::error::Error;
+use std::fmt::Write as _;
 use std::io::Write as _;
 use std::net::TcpListener;
 #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
@@ -35,6 +36,114 @@ pub struct AuthorizedPeer<'a> {
 struct HostMedia {
     target_fps: u32,
     mode: MediaMode,
+}
+
+struct HostFrame {
+    width: u16,
+    height: u16,
+    update: ascry_media::EncodedUpdate,
+    capture_elapsed: Duration,
+    encode_elapsed: Duration,
+}
+
+trait HostVideoSource {
+    fn capture_encode(&mut self) -> Result<HostFrame, Box<dyn Error>>;
+    fn backend_name(&self) -> &'static str;
+}
+
+struct CpuVideoSource {
+    capture: Box<dyn ascry_capture::CaptureSource>,
+    encoder: Box<dyn ascry_media::VideoEncoder>,
+}
+
+impl HostVideoSource for CpuVideoSource {
+    fn capture_encode(&mut self) -> Result<HostFrame, Box<dyn Error>> {
+        let started = Instant::now();
+        let frame = self.capture.capture()?;
+        let captured = Instant::now();
+        let width = frame.width;
+        let height = frame.height;
+        let update = self.encoder.encode(RawFrame {
+            width,
+            height,
+            rgb: frame.rgb,
+        })?;
+        let encoding_finished = Instant::now();
+        Ok(HostFrame {
+            width,
+            height,
+            update,
+            capture_elapsed: captured.duration_since(started),
+            encode_elapsed: encoding_finished.duration_since(captured),
+        })
+    }
+
+    fn backend_name(&self) -> &'static str {
+        self.capture.backend_name()
+    }
+}
+
+#[cfg(target_os = "windows")]
+struct WindowsHardwareVideoSource {
+    capture: Box<dyn ascry_capture::D3d11CaptureSource>,
+    encoder: Option<crate::windows_h264::HardwareH264Encoder>,
+    bitrate: u32,
+    maximum_fps: u8,
+}
+
+#[cfg(target_os = "windows")]
+impl HostVideoSource for WindowsHardwareVideoSource {
+    fn capture_encode(&mut self) -> Result<HostFrame, Box<dyn Error>> {
+        let started = Instant::now();
+        let frame = self.capture.capture_d3d11()?;
+        let captured = Instant::now();
+        let encoder = match &mut self.encoder {
+            Some(encoder) => encoder,
+            slot @ None => slot.insert(crate::windows_h264::HardwareH264Encoder::new(
+                &frame,
+                self.bitrate,
+                self.maximum_fps,
+            )?),
+        };
+        let update = encoder.encode(&frame)?;
+        let encoding_finished = Instant::now();
+        Ok(HostFrame {
+            width: frame.width,
+            height: frame.height,
+            update,
+            capture_elapsed: captured.duration_since(started),
+            encode_elapsed: encoding_finished.duration_since(captured),
+        })
+    }
+
+    fn backend_name(&self) -> &'static str {
+        "windows-dxgi-d3d11-media-foundation-h264"
+    }
+}
+
+fn open_host_video_source(
+    mode: MediaMode,
+    maximum_fps: u8,
+    display: Option<&str>,
+) -> Result<Box<dyn HostVideoSource>, Box<dyn Error>> {
+    #[cfg(target_os = "windows")]
+    if mode == MediaMode::H264 {
+        return Ok(Box::new(WindowsHardwareVideoSource {
+            capture: ascry_capture::open_d3d11_physical_console()?,
+            encoder: None,
+            bitrate: 20_000_000,
+            maximum_fps,
+        }));
+    }
+    let encoder: Box<dyn ascry_media::VideoEncoder> = match mode {
+        MediaMode::AdaptiveQoi => Box::new(AdaptiveQoiEncoder::default()),
+        MediaMode::H264 => Box::new(H264Encoder::new(20_000_000, maximum_fps)?),
+        MediaMode::Hevc | MediaMode::Av1 => return Err("selected media is not implemented".into()),
+    };
+    Ok(Box::new(CpuVideoSource {
+        capture: ascry_capture::open_physical_console(display)?,
+        encoder,
+    }))
 }
 
 pub fn serve(
@@ -118,10 +227,11 @@ fn serve_client(
     );
     let media_selection = negotiate_host_media(&mut channel, media, log_file)?;
     let mut input = ascry_input::open_physical_console(display)?;
-    let mut capture = ascry_capture::open_physical_console(display)?;
+    let mut video =
+        open_host_video_source(media_selection.mode, media_selection.maximum_fps, display)?;
     host_log(
         log_file,
-        &format!("capture backend selected {}", capture.backend_name()),
+        &format!("video backend selected {}", video.backend_name()),
     );
     let mut pointer_observation_attempted = false;
     let mut observed_key_usage = None;
@@ -129,11 +239,6 @@ fn serve_client(
     let host_frame_interval = Duration::from_secs_f64(1.0 / f64::from(media.target_fps));
     let mut sequence = 0_u64;
     let mut previous_frame_started: Option<Instant> = None;
-    let mut encoder: Box<dyn ascry_media::VideoEncoder> = match media_selection.mode {
-        MediaMode::AdaptiveQoi => Box::new(AdaptiveQoiEncoder::default()),
-        MediaMode::H264 => Box::new(H264Encoder::new(20_000_000, media_selection.maximum_fps)?),
-        MediaMode::Hevc | MediaMode::Av1 => return Err("selected media is not implemented".into()),
-    };
     loop {
         let request = channel.receive()?;
         let frame_request = match message_type(&request)? {
@@ -169,22 +274,16 @@ fn serve_client(
         }
         let frame_started = Instant::now();
         previous_frame_started = Some(frame_started);
-        let frame = capture.capture()?;
-        let captured_at = Instant::now();
+        let frame = video.capture_encode()?;
         let frame_width = frame.width;
         let frame_height = frame.height;
-        let update = encoder.encode(RawFrame {
-            width: frame_width,
-            height: frame_height,
-            rgb: frame.rgb,
-        })?;
-        let encoded_at = Instant::now();
+        let update = frame.update;
         let header = FrameHeader {
             sequence,
             width: frame_width,
             height: frame_height,
-            capture_micros: micros(captured_at.duration_since(frame_started)),
-            encode_micros: micros(encoded_at.duration_since(captured_at)),
+            capture_micros: micros(frame.capture_elapsed),
+            encode_micros: micros(frame.encode_elapsed),
             payload_length: u32::try_from(update.payload.len())?,
             codec: update.codec,
         };
@@ -360,7 +459,7 @@ pub fn benchmark(
     let mut encode = Vec::with_capacity(usize::from(frame_count));
     let mut payload_megabits = 0.0;
     let started = Instant::now();
-    for _ in 0..frame_count {
+    for frame_index in 0..frame_count {
         request.clear();
         write_frame_request(
             FrameRequest {
@@ -377,7 +476,23 @@ pub fn benchmark(
         if response.len() != usize::try_from(header.payload_length)? {
             return Err("frame response does not match its declared payload length".into());
         }
-        let _ = decoder.decode(header.codec, header.width, header.height, response)?;
+        if let Some(path) = std::env::var_os("ASCRY_MEDIA_DUMP") {
+            let mut dump = OpenOptions::new().create(true).append(true).open(path)?;
+            dump.write_all(response)?;
+        }
+        if let Err(error) = decoder.decode(header.codec, header.width, header.height, response) {
+            let mut prefix = String::new();
+            for byte in response.iter().take(16) {
+                write!(prefix, "{byte:02x}")?;
+            }
+            let nal_types = annex_b_nal_types(response);
+            return Err(format!(
+                "decoder rejected frame {frame_index} {:?} payload ({} bytes, prefix {prefix}, NAL types {nal_types:?}): {error}",
+                header.codec,
+                response.len()
+            )
+            .into());
+        }
         capture.push(Duration::from_micros(u64::from(header.capture_micros)));
         encode.push(Duration::from_micros(u64::from(header.encode_micros)));
         payload_megabits += f64::from(header.payload_length) * 8.0 / 1_000_000.0;
@@ -398,6 +513,26 @@ pub fn benchmark(
         payload_megabits / elapsed.as_secs_f64()
     );
     Ok(())
+}
+
+fn annex_b_nal_types(payload: &[u8]) -> Vec<u8> {
+    let mut types = Vec::new();
+    let mut index = 0;
+    while index + 3 < payload.len() && types.len() < 32 {
+        let start_length = if payload[index..].starts_with(&[0, 0, 0, 1]) {
+            4
+        } else if payload[index..].starts_with(&[0, 0, 1]) {
+            3
+        } else {
+            index += 1;
+            continue;
+        };
+        if let Some(header) = payload.get(index + start_length) {
+            types.push(header & 0x1f);
+        }
+        index += start_length + 1;
+    }
+    types
 }
 
 fn print_duration_percentiles(label: &str, samples: &[Duration]) {

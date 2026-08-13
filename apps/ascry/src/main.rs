@@ -14,6 +14,8 @@ mod network;
 mod pairing;
 mod service;
 mod stream;
+#[cfg(target_os = "windows")]
+mod windows_h264;
 
 #[allow(
     clippy::too_many_lines,

@@ -75,6 +75,16 @@ The approach follows Microsoft's [hardware MFT enumeration](https://learn.micros
 and [DXGI device manager](https://learn.microsoft.com/en-us/windows/win32/api/mfobjects/nn-mfobjects-imfdxgidevicemanager)
 contracts.
 
+The production Windows H.264 backend owns capture, D3D11 video processing, a
+rotating NV12 surface pool, and the Media Foundation transform behind the same
+host-video-source boundary used by CPU codecs. Authenticated transport sees
+only `EncodedUpdate`; it has no D3D11 or Media Foundation dependency. Fresh
+sessions are primed to an Annex-B SPS/PPS/IDR random-access point because vendor
+MFT activations can otherwise begin with a non-IDR access unit. The output uses
+Baseline profile for compatibility with Ascry's portable OpenH264 decoder. The
+GOP and forced-keyframe properties use Microsoft's documented `VT_UI4`
+contract, and each activation is explicitly shut down when its session ends.
+
 The executable hardware benchmark exercises the complete asynchronous contract:
 unlock, device-manager association, full media types, begin/start notifications,
 need-input/have-output events, a four-surface in-flight ceiling, timestamps, and
