@@ -23,6 +23,9 @@ use ascry_protocol::{
 };
 use ascry_session::{SecureChannel, StaticIdentity};
 
+#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
+const SESSION_IO_TIMEOUT: Duration = Duration::from_secs(15);
+
 pub struct AuthorizedPeer<'a> {
     pub name: &'a str,
     pub key: &'a [u8; 32],
@@ -97,6 +100,8 @@ fn serve_client(
     log_file: &mut Option<std::fs::File>,
 ) -> Result<(), Box<dyn Error>> {
     client.set_nodelay(true)?;
+    client.set_read_timeout(Some(SESSION_IO_TIMEOUT))?;
+    client.set_write_timeout(Some(SESSION_IO_TIMEOUT))?;
     let mut channel = SecureChannel::accept(client, identity)?;
     let authorized_keys: Vec<_> = authorized_clients
         .iter()
@@ -458,12 +463,66 @@ pub fn view(
     identity: &StaticIdentity,
     expected_host: &[u8; 32],
 ) -> Result<(), Box<dyn Error>> {
+    view_attempt(address, identity, expected_host, &mut || {})
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
+pub fn view_reconnecting(
+    address: &str,
+    identity: &StaticIdentity,
+    expected_host: &[u8; 32],
+    reconnect_for: Duration,
+) -> Result<(), Box<dyn Error>> {
+    let mut outage_started = None;
+    loop {
+        let mut established = false;
+        match view_attempt(address, identity, expected_host, &mut || established = true) {
+            Ok(()) => return Ok(()),
+            Err(error) if reconnect_for.is_zero() => return Err(error),
+            Err(error) => {
+                if established || outage_started.is_none() {
+                    outage_started = Some(Instant::now());
+                }
+                let elapsed = outage_started
+                    .expect("outage start was set above")
+                    .elapsed();
+                if elapsed >= reconnect_for {
+                    return Err(format!(
+                        "connection did not recover within {} seconds; last error: {error}",
+                        reconnect_for.as_secs()
+                    )
+                    .into());
+                }
+                let remaining = reconnect_for.saturating_sub(elapsed);
+                eprintln!(
+                    "connection interrupted: {error}; retrying for up to {} more seconds",
+                    remaining.as_secs()
+                );
+                std::thread::sleep(Duration::from_secs(1).min(remaining));
+            }
+        }
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
+#[allow(
+    clippy::too_many_lines,
+    reason = "viewer loop remains cohesive until the alpha UI state is extracted"
+)]
+fn view_attempt(
+    address: &str,
+    identity: &StaticIdentity,
+    expected_host: &[u8; 32],
+    ready: &mut dyn FnMut(),
+) -> Result<(), Box<dyn Error>> {
     use std::collections::HashSet;
 
     use minifb::{Window, WindowOptions};
 
     let stream = crate::network::connect(address)?;
     stream.set_nodelay(true)?;
+    stream.set_read_timeout(Some(SESSION_IO_TIMEOUT))?;
+    stream.set_write_timeout(Some(SESSION_IO_TIMEOUT))?;
     let mut channel = SecureChannel::connect(stream, identity)?;
     channel.require_remote(expected_host)?;
     let selection = negotiate_media(&mut channel, 60)?;
@@ -520,6 +579,9 @@ pub fn view(
         apply_decoded_update(&mut display_pixels, header.width, header.height, update)?;
         if display_pixels.is_empty() {
             return Err("host sent an unchanged marker before the initial frame".into());
+        }
+        if interval_frames == 0 {
+            ready();
         }
 
         let active_window = window.as_mut().expect("window was created above");

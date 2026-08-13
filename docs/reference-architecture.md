@@ -86,6 +86,15 @@ versioned protocol; it depends on neither transport nor codecs. Codec quality
 and bitrate remain a separate future control dimension so a hardware video
 implementation can replace QOI without replacing link policy.
 
+### Session recovery
+
+Routine connection recovery belongs outside a single authenticated media
+session. Each attempt performs a fresh Noise handshake and verifies the pinned
+host identity; reconnect never resumes cipher state or weakens authorization.
+TCP reads and writes use a bounded liveness deadline, while a profile supplies
+the total outage window. Rendering one authenticated frame resets that window.
+An orderly window close is represented separately and exits without retrying.
+
 ### Input safety
 
 Moonlight's input boundary explicitly handles focus gain/loss, capture state,

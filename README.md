@@ -160,6 +160,15 @@ avoid long stalls from globally advertised but locally unreachable IPv6 records
 common on mixed home and VPN networks. The pinned host key—not address family or
 DNS—is still the authority.
 
+Routine profiles retry an interrupted or initially unavailable session for 60
+seconds. A successfully rendered session resets that outage window, so a later
+Wi-Fi handoff, VPN interruption, or host restart gets a fresh recovery period.
+Set `reconnect_seconds = 0` in a profile for one-shot behavior, or choose a
+bounded value up to 3600 seconds. Individual session reads and writes have a
+15-second liveness deadline so a silently broken path reaches recovery instead
+of waiting for the operating system's much longer TCP timeout. Closing the
+viewer window remains an intentional disconnect and never reconnects.
+
 If the host is intentionally reachable only through SSH, create a managed-tunnel
 profile instead:
 

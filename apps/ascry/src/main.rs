@@ -372,7 +372,12 @@ fn main() {
                     )?),
                     None => None,
                 };
-                stream::view(&config.address, &identity, &config.expected_host)
+                stream::view_reconnecting(
+                    &config.address,
+                    &identity,
+                    &config.expected_host,
+                    std::time::Duration::from_secs(config.reconnect_seconds),
+                )
             });
             if let Err(error) = result {
                 eprintln!("connection failed: {error}");

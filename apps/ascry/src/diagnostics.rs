@@ -63,6 +63,7 @@ pub fn client(config_path: &Path) -> Result<(), Box<dyn Error>> {
     );
     println!("address: {}", config.address);
     println!("resolved_addresses: {}", resolved.len());
+    println!("reconnect_seconds: {}", config.reconnect_seconds);
     for address in resolved {
         println!("resolved_address: {address}");
     }

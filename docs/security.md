@@ -72,6 +72,11 @@ the acknowledgement; adversarial tests cover this commit boundary. The normal
 host never enters a permissive mode and continues to require its explicit
 authorization set.
 
+Routine reconnect performs a complete new Noise handshake and host-key check
+on every attempt. It never treats a previous authenticated session as authority
+for a replacement transport. Session I/O has a 15-second liveness deadline and
+profile recovery is bounded to at most one hour; the default is 60 seconds.
+
 An invitation is a short-lived bearer credential. Anyone who obtains it before
 the owner uses it can consume the single attempt and enroll their own key, so it
 must travel through an existing private channel such as local transfer, SSH, or

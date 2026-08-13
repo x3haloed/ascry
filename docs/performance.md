@@ -118,6 +118,18 @@ wire and dramatically suppresses redundant bandwidth, but is the wrong routine
 default on this CPU-only host. Its installed configuration was restored to
 `media = adaptive-qoi` after the bounded experiment.
 
+## 2026-08-13: Live session recovery
+
+An existing macOS managed-SSH profile connected to the installed Debian host
+and rendered at roughly 29 polls/s. Restarting `ascry-host.service` terminated
+the authenticated stream. The client detected EOF, began its bounded retry
+window, performed a fresh Noise handshake and host-key verification, then
+resumed rendering at roughly 29 polls/s. The host log independently records the
+same named `macbook` authorization before and after restart. The pre-existing
+profile had no `reconnect_seconds` field, also verifying the 60-second backward-
+compatible default. Forced client termination subsequently removed both the
+viewer and its managed SSH process.
+
 ## 2026-08-13: Linux X11 host to macOS viewer
 
 ### Environment

@@ -8,6 +8,7 @@ pub struct ClientConfig {
     pub expected_host: [u8; 32],
     pub address: String,
     pub ssh_tunnel: Option<SshTunnelConfig>,
+    pub reconnect_seconds: u64,
 }
 
 pub struct SshTunnelConfig {
@@ -102,7 +103,7 @@ fn create_profile_with_identity(
         .into());
     }
     let contents = format!(
-        "# Ascry personal client profile\nidentity = client.key\nhost_key = {}\naddress = {address}\n{extra}",
+        "# Ascry personal client profile\nidentity = client.key\nhost_key = {}\naddress = {address}\nreconnect_seconds = 60\n{extra}",
         super::identity::encode_key(expected_host),
     );
     parse(&contents, directory)?;
@@ -127,6 +128,7 @@ fn parse(contents: &str, base: &Path) -> Result<ClientConfig, Box<dyn Error>> {
     let mut ssh_target = None;
     let mut ssh_destination = None;
     let mut ssh_identity_path = None;
+    let mut reconnect_seconds = None;
     for (index, raw_line) in contents.lines().enumerate() {
         let line = raw_line.strip_prefix('\u{feff}').unwrap_or(raw_line).trim();
         if line.is_empty() || line.starts_with('#') {
@@ -189,6 +191,16 @@ fn parse(contents: &str, base: &Path) -> Result<ClientConfig, Box<dyn Error>> {
                     base.join(candidate)
                 });
             }
+            "reconnect_seconds" => {
+                if reconnect_seconds.is_some() {
+                    return Err("client profile contains duplicate reconnect_seconds".into());
+                }
+                let seconds: u64 = value.parse()?;
+                if seconds > 3_600 {
+                    return Err("reconnect_seconds cannot exceed 3600".into());
+                }
+                reconnect_seconds = Some(seconds);
+            }
             _ => return Err(format!("unknown client profile key '{key}'").into()),
         }
     }
@@ -208,6 +220,7 @@ fn parse(contents: &str, base: &Path) -> Result<ClientConfig, Box<dyn Error>> {
         expected_host: expected_host.ok_or("client profile requires host_key")?,
         address: address.ok_or("client profile requires address")?,
         ssh_tunnel,
+        reconnect_seconds: reconnect_seconds.unwrap_or(60),
     })
 }
 
@@ -253,6 +266,7 @@ mod tests {
         assert_eq!(dns.identity_path, Path::new("/profiles/office/client.key"));
         assert_eq!(dns.address, "host.example:4949");
         assert!(dns.ssh_tunnel.is_none());
+        assert_eq!(dns.reconnect_seconds, 60);
         let ipv6 = parse(
             &format!("identity=client.key\nhost_key={key}\naddress=[::1]:4949"),
             Path::new("."),
@@ -308,6 +322,13 @@ mod tests {
             .is_err()
         );
         assert!(parse(&format!("identity=key\nhost_key={key}"), Path::new(".")).is_err());
+        assert!(
+            parse(
+                &format!("identity=key\nhost_key={key}\naddress=host:4949\nreconnect_seconds=3601"),
+                Path::new("."),
+            )
+            .is_err()
+        );
         assert!(
             parse(
                 &format!("identity=key\nhost_key={key}\naddress=bad address:4949"),
