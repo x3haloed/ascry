@@ -112,6 +112,15 @@ revocation reloaded the unattended host, and the same identity was rejected on
 its next connection. The host remained active and its two pre-existing client
 authorizations remained intact.
 
+The same lifecycle was subsequently exercised against the real Windows host
+through an SSH-forwarded one-shot pairing listener. The first attempt exposed
+that Winsock inherits nonblocking mode from the invitation listener onto its
+accepted socket, which is incompatible with the blocking Noise reader. Pairing
+now explicitly normalizes that accepted socket and regression-tests the
+boundary natively. A fresh macOS identity then enrolled, authenticated, and
+received 30 Windows physical-console frames before revocation; the Windows host
+log recorded the next attempt as `the remote endpoint is not authorized`.
+
 ## Input safety verification on 2026-08-13
 
 Ignored live-console tests ran against the real Debian X11 session using XTEST:
