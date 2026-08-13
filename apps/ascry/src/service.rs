@@ -163,7 +163,7 @@ fn render_task_scheduler(
     }
     let arguments = xml_escape(&format!("serve-config \"{config}\""))?;
     Ok(format!(
-        "<?xml version=\"1.0\"?>\n<Task version=\"1.4\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">\n  <Triggers><LogonTrigger><Enabled>true</Enabled></LogonTrigger></Triggers>\n  <Principals><Principal id=\"Author\"><UserId>{principal}</UserId><LogonType>InteractiveToken</LogonType><RunLevel>LeastPrivilege</RunLevel></Principal></Principals>\n  <Settings>\n    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>\n    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>\n    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>\n    <AllowHardTerminate>true</AllowHardTerminate>\n    <StartWhenAvailable>true</StartWhenAvailable>\n    <RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable>\n    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>\n    <RestartOnFailure><Interval>PT1M</Interval><Count>999</Count></RestartOnFailure>\n  </Settings>\n  <Actions Context=\"Author\"><Exec><Command>{binary}</Command><Arguments>{arguments}</Arguments></Exec></Actions>\n</Task>\n"
+        "<?xml version=\"1.0\"?>\n<Task version=\"1.4\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">\n  <Triggers><LogonTrigger><Repetition><Interval>PT1M</Interval><StopAtDurationEnd>false</StopAtDurationEnd></Repetition><Enabled>true</Enabled></LogonTrigger></Triggers>\n  <Principals><Principal id=\"Author\"><UserId>{principal}</UserId><LogonType>InteractiveToken</LogonType><RunLevel>LeastPrivilege</RunLevel></Principal></Principals>\n  <Settings>\n    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>\n    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>\n    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>\n    <AllowHardTerminate>true</AllowHardTerminate>\n    <StartWhenAvailable>true</StartWhenAvailable>\n    <RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable>\n    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>\n    <RestartOnFailure><Interval>PT1M</Interval><Count>999</Count></RestartOnFailure>\n  </Settings>\n  <Actions Context=\"Author\"><Exec><Command>{binary}</Command><Arguments>{arguments}</Arguments></Exec></Actions>\n</Task>\n"
     ))
 }
 
@@ -207,6 +207,8 @@ mod tests {
         assert!(task.contains(r"<UserId>DESKTOP-ONE\Owner Name</UserId>"));
         assert!(task.contains("<LogonType>InteractiveToken</LogonType>"));
         assert!(task.contains("<RunLevel>LeastPrivilege</RunLevel>"));
+        assert!(task.contains("<Repetition><Interval>PT1M</Interval>"));
+        assert!(task.contains("<MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>"));
         assert!(task.contains(
             "serve-config &quot;C:\\Users\\Owner Name\\Ascry &amp; private\\host.conf&quot;"
         ));

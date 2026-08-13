@@ -83,3 +83,8 @@ interactive-token, least-privilege logon task for the current owner. The task
 contains neither a password nor a SYSTEM identity. Consequently, it begins
 only after that owner has logged in and cannot control elevated application
 windows.
+
+The logon trigger repeats once per minute indefinitely with `IgnoreNew`. This
+does not create additional host processes while one is healthy, but it restores
+a missing process after abrupt termination. `RestartOnFailure` remains a
+secondary recovery mechanism rather than the sole supervisor.
