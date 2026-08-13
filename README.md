@@ -21,3 +21,12 @@ cargo run --bin ascry
 ```
 
 The executable currently probes the baseline capabilities of the build target.
+
+On an X11 Linux host, capture one frame from the physical console with:
+
+```sh
+DISPLAY=:0 cargo run --bin ascry -- capture ascry-frame.ppm
+```
+
+The capture probe writes an uncompressed RGB PPM image so the OS capture path
+can be evaluated independently from future codec and transport choices.
