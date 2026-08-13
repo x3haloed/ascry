@@ -1,0 +1,17 @@
+[package]
+name = "ascry-input"
+version = "0.1.0"
+edition.workspace = true
+publish = false
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+ascry-protocol = { path = "../ascry-protocol" }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+x11rb = { version = "0.14.0", features = ["xtest"] }
+xkeysym = "0.2.1"
+
+[lints]
+workspace = true

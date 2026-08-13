@@ -9,6 +9,7 @@ rust-version.workspace = true
 [dependencies]
 ascry-capture = { path = "../../crates/ascry-capture" }
 ascry-core = { path = "../../crates/ascry-core" }
+ascry-input = { path = "../../crates/ascry-input" }
 ascry-protocol = { path = "../../crates/ascry-protocol" }
 ascry-session = { path = "../../crates/ascry-session" }
 qoi = "0.4.1"

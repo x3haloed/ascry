@@ -13,6 +13,8 @@ not a claim that Ascry has received an independent security audit.
 - The client continues only when the host public key exactly matches its pinned
   expected key.
 - Application messages are encrypted and authenticated in bounded records.
+- Input is accepted only inside the same mutually authenticated session as
+  video; there is no separate unauthenticated control port.
 - Decrypted application messages are limited to 64 MiB before allocation.
 - Unix private-key files are created with mode `0600`, and in-memory identity
   values are zeroized when dropped.
@@ -40,8 +42,24 @@ Using disposable identities on the real Debian host and macOS client:
 - Private-key storage does not yet use macOS Keychain, Windows credential
   protection, or a Linux secret service.
 - There is no authorization policy per capability; an accepted session is
-  currently video-only, but input will require explicit capability grants.
+  currently granted both video and input. Per-capability grants remain future
+  work.
+- The macOS viewer sends `ReleaseAll` on focus loss and orderly window close;
+  the Linux injector also releases its tracked keys and pointer buttons when
+  the session ends unexpectedly.
 - Session rekey policy, denial-of-service controls, audit logging, revocation
   UX, and downgrade tests are not yet implemented.
 - The application and dependencies have not received an Ascry-specific
   independent security audit.
+
+## Input safety verification on 2026-08-13
+
+Ignored live-console tests ran against the real Debian X11 session using XTEST:
+
+- Absolute pointer movement reached the requested screen coordinate and then
+  restored the user's original pointer position.
+- A remotely injected held `A` key appeared in X11's key bitmap.
+- `ReleaseAll` cleared that key from the bitmap.
+
+Normal unit tests verify that malformed button states and unsupported message
+prefixes are rejected before native input dispatch.

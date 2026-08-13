@@ -43,6 +43,7 @@ version = "0.1.0"
 dependencies = [
  "ascry-capture",
  "ascry-core",
+ "ascry-input",
  "ascry-protocol",
  "ascry-session",
  "minifb",
@@ -59,6 +60,15 @@ dependencies = [
 [[package]]
 name = "ascry-core"
 version = "0.1.0"
+
+[[package]]
+name = "ascry-input"
+version = "0.1.0"
+dependencies = [
+ "ascry-protocol",
+ "x11rb",
+ "xkeysym",
+]
 
 [[package]]
 name = "ascry-protocol"
@@ -1087,6 +1097,12 @@ dependencies = [
  "rand_core",
  "zeroize",
 ]
+
+[[package]]
+name = "xkeysym"
+version = "0.2.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b9cc00251562a284751c9973bace760d86c0276c471b4be569fe6b068ee97a56"
 
 [[package]]
 name = "zeroize"

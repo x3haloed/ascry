@@ -6,7 +6,143 @@ const MAGIC: [u8; 4] = *b"ASCR";
 const VERSION: u16 = 1;
 const HEADER_LENGTH: usize = 32;
 const REQUEST_LENGTH: usize = 8;
+const INPUT_LENGTH: usize = 16;
 pub const MAX_PAYLOAD_LENGTH: u32 = 64 * 1024 * 1024;
+
+/// Top-level application message type.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum MessageType {
+    Frame,
+    FrameRequest,
+    Input,
+}
+
+/// Identifies a complete application message without consuming it.
+///
+/// # Errors
+///
+/// Returns an error when the message prefix is missing or unsupported.
+pub fn message_type(message: &[u8]) -> io::Result<MessageType> {
+    if message.len() < REQUEST_LENGTH
+        || message[..4] != MAGIC
+        || u16::from_be_bytes([message[4], message[5]]) != VERSION
+    {
+        return Err(invalid_data("invalid Ascry message prefix"));
+    }
+    match message[6] {
+        1 => Ok(MessageType::Frame),
+        2 => Ok(MessageType::FrameRequest),
+        3 => Ok(MessageType::Input),
+        _ => Err(invalid_data("unsupported Ascry message type")),
+    }
+}
+
+/// Pointer buttons with stable cross-platform wire values.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[repr(u8)]
+pub enum PointerButton {
+    Left = 1,
+    Middle = 2,
+    Right = 3,
+}
+
+/// Input authorized for delivery to the host's physical-console session.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum InputEvent {
+    /// Absolute position normalized across the full `u16` range.
+    PointerMove { x: u16, y: u16 },
+    PointerButton {
+        button: PointerButton,
+        pressed: bool,
+    },
+    /// Discrete wheel steps; positive vertical values scroll upward.
+    Scroll { horizontal: i16, vertical: i16 },
+    /// USB HID keyboard usage from page 0x07.
+    Key { usage: u16, pressed: bool },
+    /// Releases every key and pointer button held by this remote session.
+    ReleaseAll,
+}
+
+/// Writes one fixed-size input message.
+///
+/// # Errors
+///
+/// Returns an I/O error when the destination cannot accept the message.
+pub fn write_input_event(event: InputEvent, mut writer: impl Write) -> io::Result<()> {
+    let mut bytes = [0_u8; INPUT_LENGTH];
+    bytes[..4].copy_from_slice(&MAGIC);
+    bytes[4..6].copy_from_slice(&VERSION.to_be_bytes());
+    bytes[6] = 3;
+    match event {
+        InputEvent::PointerMove { x, y } => {
+            bytes[7] = 1;
+            bytes[8..10].copy_from_slice(&x.to_be_bytes());
+            bytes[10..12].copy_from_slice(&y.to_be_bytes());
+        }
+        InputEvent::PointerButton { button, pressed } => {
+            bytes[7] = 2;
+            bytes[8] = button as u8;
+            bytes[9] = u8::from(pressed);
+        }
+        InputEvent::Scroll {
+            horizontal,
+            vertical,
+        } => {
+            bytes[7] = 3;
+            bytes[8..10].copy_from_slice(&horizontal.to_be_bytes());
+            bytes[10..12].copy_from_slice(&vertical.to_be_bytes());
+        }
+        InputEvent::Key { usage, pressed } => {
+            bytes[7] = 4;
+            bytes[8..10].copy_from_slice(&usage.to_be_bytes());
+            bytes[10] = u8::from(pressed);
+        }
+        InputEvent::ReleaseAll => bytes[7] = 5,
+    }
+    writer.write_all(&bytes)
+}
+
+/// Reads and validates one fixed-size input message.
+///
+/// # Errors
+///
+/// Returns an error for truncated, malformed, or unsupported input.
+pub fn read_input_event(mut reader: impl Read) -> io::Result<InputEvent> {
+    let mut bytes = [0_u8; INPUT_LENGTH];
+    reader.read_exact(&mut bytes)?;
+    if bytes[..4] != MAGIC || u16::from_be_bytes([bytes[4], bytes[5]]) != VERSION || bytes[6] != 3 {
+        return Err(invalid_data("invalid Ascry input message"));
+    }
+    let event = match bytes[7] {
+        1 if bytes[12..].iter().all(|byte| *byte == 0) => InputEvent::PointerMove {
+            x: u16::from_be_bytes([bytes[8], bytes[9]]),
+            y: u16::from_be_bytes([bytes[10], bytes[11]]),
+        },
+        2 if bytes[9] <= 1 && bytes[10..].iter().all(|byte| *byte == 0) => {
+            let button = match bytes[8] {
+                1 => PointerButton::Left,
+                2 => PointerButton::Middle,
+                3 => PointerButton::Right,
+                _ => return Err(invalid_data("unsupported pointer button")),
+            };
+            InputEvent::PointerButton {
+                button,
+                pressed: bytes[9] == 1,
+            }
+        }
+        3 if bytes[12..].iter().all(|byte| *byte == 0) => InputEvent::Scroll {
+            horizontal: i16::from_be_bytes([bytes[8], bytes[9]]),
+            vertical: i16::from_be_bytes([bytes[10], bytes[11]]),
+        },
+        4 if bytes[10] <= 1 && bytes[11..].iter().all(|byte| *byte == 0) => InputEvent::Key {
+            usage: u16::from_be_bytes([bytes[8], bytes[9]]),
+            pressed: bytes[10] == 1,
+        },
+        5 if bytes[8..].iter().all(|byte| *byte == 0) => InputEvent::ReleaseAll,
+        _ => return Err(invalid_data("unsupported or malformed input event")),
+    };
+    Ok(event)
+}
 
 /// Requests the next current frame from a host.
 ///
@@ -131,13 +267,58 @@ fn invalid_data(message: &'static str) -> io::Error {
 
 #[cfg(test)]
 mod tests {
-    use super::{Codec, FrameHeader, MAX_PAYLOAD_LENGTH, read_frame_request, write_frame_request};
+    use super::{
+        Codec, FrameHeader, InputEvent, MAX_PAYLOAD_LENGTH, MessageType, PointerButton,
+        message_type, read_frame_request, read_input_event, write_frame_request, write_input_event,
+    };
 
     #[test]
     fn frame_request_round_trips() {
         let mut wire = Vec::new();
         write_frame_request(&mut wire).unwrap();
+        assert_eq!(message_type(&wire).unwrap(), MessageType::FrameRequest);
         read_frame_request(wire.as_slice()).unwrap();
+    }
+
+    #[test]
+    fn input_events_round_trip() {
+        let events = [
+            InputEvent::PointerMove { x: 1234, y: 5678 },
+            InputEvent::PointerButton {
+                button: PointerButton::Left,
+                pressed: true,
+            },
+            InputEvent::Scroll {
+                horizontal: -2,
+                vertical: 3,
+            },
+            InputEvent::Key {
+                usage: 0x04,
+                pressed: true,
+            },
+            InputEvent::ReleaseAll,
+        ];
+        for expected in events {
+            let mut wire = Vec::new();
+            write_input_event(expected, &mut wire).unwrap();
+            assert_eq!(message_type(&wire).unwrap(), MessageType::Input);
+            assert_eq!(read_input_event(wire.as_slice()).unwrap(), expected);
+        }
+    }
+
+    #[test]
+    fn malformed_input_state_is_rejected() {
+        let mut wire = Vec::new();
+        write_input_event(
+            InputEvent::PointerButton {
+                button: PointerButton::Right,
+                pressed: true,
+            },
+            &mut wire,
+        )
+        .unwrap();
+        wire[9] = 2;
+        assert!(read_input_event(wire.as_slice()).is_err());
     }
 
     #[test]

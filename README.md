@@ -72,3 +72,8 @@ cargo run --release --bin ascry -- \
 ```
 
 Press Escape or close the window to disconnect.
+
+While the macOS viewer is focused, its pointer, buttons, wheel, and common
+keyboard keys control the authorized Linux X11 console. Escape is sent to the
+remote computer; close the viewer window to disconnect. Moving focus away from
+the viewer releases all remotely held keys and buttons.
