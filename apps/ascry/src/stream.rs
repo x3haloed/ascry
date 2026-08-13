@@ -124,6 +124,42 @@ struct WindowsHardwareVideoSource {
 }
 
 #[cfg(target_os = "windows")]
+mod windows_display {
+    #![allow(
+        unsafe_code,
+        reason = "audited SetThreadExecutionState session-lifetime boundary"
+    )]
+
+    use windows::Win32::System::Power::{
+        ES_CONTINUOUS, ES_DISPLAY_REQUIRED, SetThreadExecutionState,
+    };
+
+    pub struct Lease;
+
+    impl Lease {
+        pub fn acquire() -> Result<Self, String> {
+            let previous = unsafe { SetThreadExecutionState(ES_CONTINUOUS | ES_DISPLAY_REQUIRED) };
+            if previous == 0 {
+                Err(format!(
+                    "could not request an active Windows display: {}",
+                    windows::core::Error::from_win32()
+                ))
+            } else {
+                Ok(Self)
+            }
+        }
+    }
+
+    impl Drop for Lease {
+        fn drop(&mut self) {
+            unsafe {
+                SetThreadExecutionState(ES_CONTINUOUS);
+            }
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
 impl HostVideoSource for WindowsHardwareVideoSource {
     fn capture_encode(&mut self, target_bitrate_bps: u32) -> Result<HostFrame, Box<dyn Error>> {
         let started = Instant::now();
@@ -361,6 +397,8 @@ fn run_video_worker(
     display: Option<&str>,
     requests_in_flight: &AtomicUsize,
 ) -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    let _display_lease = windows_display::Lease::acquire()?;
     let mut video = match open_host_video_source(selection.mode, selection.maximum_fps, display) {
         Ok(video) => video,
         Err(error) => {
@@ -630,6 +668,63 @@ pub fn probe_key(
     send_disconnect(&mut channel)?;
     println!("authenticated key probe sent usage={usage} to {address}");
     Ok(())
+}
+
+/// Captures and decodes one authenticated remote physical-console frame.
+///
+/// # Errors
+///
+/// Returns an error for connection, authentication, negotiation, framing, or decode failure.
+pub fn capture_remote(
+    address: &str,
+    identity: &StaticIdentity,
+    expected_host: &[u8; 32],
+) -> Result<RawFrame, Box<dyn Error>> {
+    let stream = crate::network::connect(address)?;
+    stream.set_nodelay(true)?;
+    stream.set_read_timeout(Some(SESSION_IO_TIMEOUT))?;
+    stream.set_write_timeout(Some(SESSION_IO_TIMEOUT))?;
+    let mut channel = SecureChannel::connect(stream, identity)?;
+    channel.require_remote(expected_host)?;
+    let selection = negotiate_media(&mut channel, 60)?;
+    let mut request = Vec::new();
+    write_frame_request(
+        FrameRequest {
+            target_fps: selection.maximum_fps,
+            target_bitrate_kbps: DEFAULT_VIDEO_BITRATE_KBPS,
+        },
+        &mut request,
+    )?;
+    channel.send(&request)?;
+    let response = channel.receive()?;
+    let mut payload = response.as_slice();
+    let header = FrameHeader::read_from(&mut payload)?;
+    if payload.len() != usize::try_from(header.payload_length)? {
+        return Err("remote frame does not match its declared payload length".into());
+    }
+    let mut decoder = media_decoder(selection.mode)?;
+    let update = decoder.decode(header.codec, header.width, header.height, payload)?;
+    let frame = match update {
+        DecodedUpdate::FullRgb { width, height, rgb }
+            if width == header.width && height == header.height =>
+        {
+            RawFrame { width, height, rgb }
+        }
+        DecodedUpdate::FullRgb { .. } => {
+            return Err("decoded remote frame dimensions changed unexpectedly".into());
+        }
+        DecodedUpdate::RegionRgb { .. } => {
+            return Err("remote host sent a region before the initial full frame".into());
+        }
+        DecodedUpdate::Unchanged => {
+            return Err("remote host sent an unchanged marker before the initial frame".into());
+        }
+    };
+    let mut message = Vec::new();
+    write_input_event(InputEvent::ReleaseAll, &mut message)?;
+    channel.send(&message)?;
+    send_disconnect(&mut channel)?;
+    Ok(frame)
 }
 
 /// Measures authenticated end-to-end delivery without opening a viewer window.

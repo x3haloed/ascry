@@ -1,6 +1,6 @@
 use ascry_core::{DesktopCapabilities, EndpointRole, Platform};
 
-use std::fs::File;
+use std::fs::{File, OpenOptions};
 use std::io::{BufWriter, Write as _};
 use std::path::Path;
 use std::time::Instant;
@@ -499,6 +499,40 @@ fn main() {
             }
             return;
         }
+        Some(command) if command == std::ffi::OsStr::new("remote-capture") => {
+            let Some(identity_path) = arguments.next() else {
+                exit_with_usage(
+                    "remote-capture requires IDENTITY_PATH EXPECTED_HOST_KEY ADDRESS OUTPUT",
+                );
+            };
+            let Some(expected_host) = arguments.next().and_then(|value| value.into_string().ok())
+            else {
+                exit_with_usage("remote-capture requires the expected host public key");
+            };
+            let Some(address) = arguments.next().and_then(|value| value.into_string().ok()) else {
+                exit_with_usage("remote-capture requires a host address");
+            };
+            let Some(output) = arguments.next() else {
+                exit_with_usage("remote-capture requires an output path");
+            };
+            let result = identity::load(Path::new(&identity_path)).and_then(|identity| {
+                let expected_host = identity::parse_public(&expected_host)?;
+                let frame = stream::capture_remote(&address, &identity, &expected_host)?;
+                write_rgb_ppm_new(Path::new(&output), frame.width, frame.height, &frame.rgb)?;
+                println!(
+                    "captured authenticated remote console {}x{} to {}",
+                    frame.width,
+                    frame.height,
+                    Path::new(&output).display()
+                );
+                Ok(())
+            });
+            if let Err(error) = result {
+                eprintln!("remote capture failed: {error}");
+                std::process::exit(1);
+            }
+            return;
+        }
         Some(command) if command == std::ffi::OsStr::new("input-video-probe") => {
             let Some(identity_path) = arguments.next() else {
                 exit_with_usage(
@@ -931,5 +965,29 @@ fn capture(output: &Path) -> Result<(), Box<dyn std::error::Error>> {
         frame.height,
         output.display()
     );
+    Ok(())
+}
+
+fn write_rgb_ppm_new(
+    output: &Path,
+    width: u16,
+    height: u16,
+    rgb: &[u8],
+) -> Result<(), Box<dyn std::error::Error>> {
+    let expected = usize::from(width)
+        .checked_mul(usize::from(height))
+        .and_then(|pixels| pixels.checked_mul(3))
+        .ok_or("remote frame dimensions overflow")?;
+    if rgb.len() != expected {
+        return Err("remote frame RGB length does not match its dimensions".into());
+    }
+    let file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(output)?;
+    let mut file = BufWriter::new(file);
+    write!(file, "P6\n{width} {height}\n255\n")?;
+    file.write_all(rgb)?;
+    file.flush()?;
     Ok(())
 }
