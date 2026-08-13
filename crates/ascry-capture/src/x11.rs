@@ -2,10 +2,23 @@ use std::error::Error;
 
 use x11rb::connection::Connection;
 use x11rb::protocol::xproto::{ConnectionExt as _, ImageFormat, Visualtype};
+use x11rb::rust_connection::RustConnection;
 
-use crate::Frame;
+use crate::{CaptureSource, Frame};
 
-pub(super) fn capture(display: Option<&str>) -> Result<Frame, Box<dyn Error>> {
+struct X11Capture {
+    connection: RustConnection,
+    root: u32,
+    width: u16,
+    height: u16,
+    bits_per_pixel: u8,
+    little_endian: bool,
+    red_mask: u32,
+    green_mask: u32,
+    blue_mask: u32,
+}
+
+pub(super) fn open(display: Option<&str>) -> Result<Box<dyn CaptureSource>, Box<dyn Error>> {
     let (connection, screen_index) = x11rb::connect(display)?;
     let setup = connection.setup();
     let screen = &setup.roots[screen_index];
@@ -17,32 +30,54 @@ pub(super) fn capture(display: Option<&str>) -> Result<Frame, Box<dyn Error>> {
         .ok_or("X11 server did not describe the root pixmap format")?
         .bits_per_pixel;
 
-    let reply = connection
-        .get_image(
-            ImageFormat::Z_PIXMAP,
-            screen.root,
-            0,
-            0,
-            screen.width_in_pixels,
-            screen.height_in_pixels,
-            u32::MAX,
-        )?
-        .reply()?;
-
-    let rgb = convert_to_rgb(
-        &reply.data,
-        bits_per_pixel,
-        setup.image_byte_order == x11rb::protocol::xproto::ImageOrder::LSB_FIRST,
-        visual.red_mask,
-        visual.green_mask,
-        visual.blue_mask,
-    )?;
-
-    Ok(Frame {
+    let capture = X11Capture {
+        root: screen.root,
         width: screen.width_in_pixels,
         height: screen.height_in_pixels,
-        rgb,
-    })
+        bits_per_pixel,
+        little_endian: setup.image_byte_order == x11rb::protocol::xproto::ImageOrder::LSB_FIRST,
+        red_mask: visual.red_mask,
+        green_mask: visual.green_mask,
+        blue_mask: visual.blue_mask,
+        connection,
+    };
+    Ok(Box::new(capture))
+}
+
+impl CaptureSource for X11Capture {
+    fn capture(&mut self) -> Result<Frame, Box<dyn Error>> {
+        let reply = self
+            .connection
+            .get_image(
+                ImageFormat::Z_PIXMAP,
+                self.root,
+                0,
+                0,
+                self.width,
+                self.height,
+                u32::MAX,
+            )?
+            .reply()?;
+
+        let rgb = convert_to_rgb(
+            &reply.data,
+            self.bits_per_pixel,
+            self.little_endian,
+            self.red_mask,
+            self.green_mask,
+            self.blue_mask,
+        )?;
+
+        Ok(Frame {
+            width: self.width,
+            height: self.height,
+            rgb,
+        })
+    }
+
+    fn backend_name(&self) -> &'static str {
+        "x11-get-image"
+    }
 }
 
 fn find_visual(

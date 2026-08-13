@@ -102,6 +102,11 @@ fn serve_client(
     );
     negotiate_host_media(&mut channel, target_fps, log_file)?;
     let mut input = ascry_input::open_physical_console(display)?;
+    let mut capture = ascry_capture::open_physical_console(display)?;
+    host_log(
+        log_file,
+        &format!("capture backend selected {}", capture.backend_name()),
+    );
     let mut pointer_observation_attempted = false;
     let mut observed_key_usage = None;
 
@@ -144,7 +149,7 @@ fn serve_client(
         }
         let frame_started = Instant::now();
         previous_frame_started = Some(frame_started);
-        let frame = ascry_capture::capture_physical_console(display)?;
+        let frame = capture.capture()?;
         let captured_at = Instant::now();
         let frame_width = frame.width;
         let frame_height = frame.height;

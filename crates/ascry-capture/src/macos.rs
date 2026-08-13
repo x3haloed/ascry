@@ -6,12 +6,28 @@ use core_graphics::display::CGDisplay;
 use core_graphics::geometry::{CGPoint, CGRect, CGSize};
 use core_graphics::image::{CGImageAlphaInfo, CGImageByteOrderInfo};
 
-use crate::Frame;
+use crate::{CaptureSource, Frame};
 
-pub fn capture(display: Option<&str>) -> Result<Frame, Box<dyn Error>> {
+struct CoreGraphicsCapture;
+
+pub(super) fn open(display: Option<&str>) -> Result<Box<dyn CaptureSource>, Box<dyn Error>> {
     if display.is_some() {
         return Err("named displays are not implemented by the macOS capture backend".into());
     }
+    Ok(Box::new(CoreGraphicsCapture))
+}
+
+impl CaptureSource for CoreGraphicsCapture {
+    fn capture(&mut self) -> Result<Frame, Box<dyn Error>> {
+        capture()
+    }
+
+    fn backend_name(&self) -> &'static str {
+        "core-graphics"
+    }
+}
+
+fn capture() -> Result<Frame, Box<dyn Error>> {
     let image = CGDisplay::main().image().ok_or(
         "macOS denied display capture; grant Screen & System Audio Recording permission to Ascry",
     )?;

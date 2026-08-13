@@ -450,8 +450,10 @@ fn benchmark_capture(frame_count: u32) -> Result<(), Box<dyn std::error::Error>>
     let started = Instant::now();
     let mut captured_megabits = 0.0;
     let mut checksum = 0_u64;
+    let mut capture = ascry_capture::open_physical_console(None)?;
+    println!("backend: {}", capture.backend_name());
     for _ in 0..frame_count {
-        let frame = ascry_capture::capture_physical_console(None)?;
+        let frame = capture.capture()?;
         captured_megabits += f64::from(u32::try_from(frame.rgb.len())?) * 8.0 / 1_000_000.0;
         checksum = frame
             .rgb

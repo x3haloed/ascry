@@ -24,6 +24,13 @@ Ascry should preserve independent capture, representation, transport, decode,
 and presentation boundaries. End-to-end latency alone is insufficient for
 diagnosis; each boundary must expose timing and drop data.
 
+Capture is a long-lived `CaptureSource`, not a per-frame free function. The
+host opens one source after authentication and media negotiation and retains
+its native connection, device, and surfaces for the session. One-shot capture
+and benchmark commands use the same source abstraction. This lifetime is
+required by Desktop Duplication and ScreenCaptureKit and also avoids repeatedly
+opening X11 connections or recreating GDI objects in compatibility backends.
+
 The `ascry-media` crate now owns `VideoEncoder` and `VideoDecoder` boundaries,
 with transport-independent raw, encoded, and decoded update types. The adaptive
 QOI compatibility implementation moved behind those traits; the application

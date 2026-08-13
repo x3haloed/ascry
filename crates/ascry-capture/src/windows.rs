@@ -12,7 +12,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetSystemMetrics, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
 };
 
-use crate::Frame;
+use crate::{CaptureSource, Frame};
 
 struct ScreenDc(HDC);
 
@@ -40,6 +40,19 @@ struct SelectedBitmap {
     previous: HGDIOBJ,
 }
 
+struct GdiCapture {
+    _selected: SelectedBitmap,
+    memory: MemoryDc,
+    screen: ScreenDc,
+    bits: *mut u8,
+    origin_x: i32,
+    origin_y: i32,
+    width: i32,
+    height: i32,
+    frame_width: u16,
+    frame_height: u16,
+}
+
 impl Drop for SelectedBitmap {
     fn drop(&mut self) {
         unsafe {
@@ -49,7 +62,7 @@ impl Drop for SelectedBitmap {
     }
 }
 
-pub fn capture(display: Option<&str>) -> Result<Frame, Box<dyn Error>> {
+pub(super) fn open(display: Option<&str>) -> Result<Box<dyn CaptureSource>, Box<dyn Error>> {
     if display.is_some() {
         return Err("named displays are not implemented by the Windows capture backend".into());
     }
@@ -101,32 +114,55 @@ pub fn capture(display: Option<&str>) -> Result<Frame, Box<dyn Error>> {
             let _ = DeleteObject(HGDIOBJ(bitmap.0));
             return Err("SelectObject failed for the Windows capture bitmap".into());
         }
-        let _selected = SelectedBitmap {
+        let selected = SelectedBitmap {
             dc: memory.0,
             bitmap,
             previous,
         };
-        BitBlt(
-            memory.0,
-            0,
-            0,
-            width,
-            height,
-            Some(screen.0),
+        Ok(Box::new(GdiCapture {
+            _selected: selected,
+            memory,
+            screen,
+            bits: bits.cast(),
             origin_x,
             origin_y,
-            SRCCOPY | CAPTUREBLT,
-        )?;
-        let pixel_count = usize::from(frame_width)
-            .checked_mul(usize::from(frame_height))
-            .ok_or("Windows desktop dimensions overflow")?;
-        let bgra = std::slice::from_raw_parts(bits.cast::<u8>(), pixel_count * 4);
-        let rgb = bgra_to_rgb(bgra);
-        Ok(Frame {
-            width: frame_width,
-            height: frame_height,
-            rgb,
-        })
+            width,
+            height,
+            frame_width,
+            frame_height,
+        }))
+    }
+}
+
+impl CaptureSource for GdiCapture {
+    fn capture(&mut self) -> Result<Frame, Box<dyn Error>> {
+        unsafe {
+            BitBlt(
+                self.memory.0,
+                0,
+                0,
+                self.width,
+                self.height,
+                Some(self.screen.0),
+                self.origin_x,
+                self.origin_y,
+                SRCCOPY | CAPTUREBLT,
+            )?;
+            let pixel_count = usize::from(self.frame_width)
+                .checked_mul(usize::from(self.frame_height))
+                .ok_or("Windows desktop dimensions overflow")?;
+            let bgra = std::slice::from_raw_parts(self.bits, pixel_count * 4);
+            let rgb = bgra_to_rgb(bgra);
+            Ok(Frame {
+                width: self.frame_width,
+                height: self.frame_height,
+                rgb,
+            })
+        }
+    }
+
+    fn backend_name(&self) -> &'static str {
+        "windows-gdi"
     }
 }
 
