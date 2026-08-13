@@ -137,3 +137,18 @@ stdin pipe open. Normal disconnect closes the pipe; process termination closes
 it in the operating system. In both cases the supervisor kills and waits for
 its OpenSSH child. A live forced-termination test on macOS confirmed that the
 supervisor and SSH process both disappeared within two seconds.
+
+## Installed binary updates
+
+Installation and update are intentionally distinct authorities. Initial host
+and client installation never overwrites a different binary or launcher. An
+explicit update must be invoked from the candidate new binary. It stages and
+executes itself using the harmless platform-capability probe before any current
+installation changes, then uses a same-directory atomic replacement.
+
+Host downtime begins only after validation. Windows additionally preserves a
+recovery path around its running-image restriction: if replacement fails after
+the scheduled host is stopped, the updater attempts to start the unchanged old
+host before returning the error. Successful host updates restart the existing
+least-privilege service definition; they do not alter authorization, identity,
+task principals, or network configuration.

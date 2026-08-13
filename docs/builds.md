@@ -48,4 +48,25 @@ for each platform's launcher grammar, and uses create-new semantics for the
 launcher. It reuses a byte-identical binary when host and client share the
 stable application path, but refuses to replace a different installed binary.
 This conservative behavior prevents an accidental downgrade or replacement;
-an explicit atomic upgrade workflow remains distribution work.
+upgrades are a separate explicit operation.
+
+## Atomic upgrades
+
+Run `NEW_BINARY upgrade-installed` to update the stable client application, or
+`NEW_BINARY upgrade-host` to update the shared application and restart its
+native host supervisor. Running the command from the installed binary itself is
+rejected because it cannot introduce a new version.
+
+The updater stages a uniquely named file in the destination directory, applies
+executable permissions on Unix, and runs the staged application's platform
+probe. Failed probes and failed replacements remove the staged file. A passing
+file is renamed over the destination on Unix or replaced with
+`MoveFileExW(MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)` on Windows,
+which keeps the transition on one filesystem.
+
+Linux live verification replaced a running user host, restarted systemd from
+PID 1267493 to PID 1268277, and returned active with matching source and
+installed hashes. Windows first established that replacing a running image is
+denied. The final workflow validated before stopping Task Scheduler, replaced
+the released image, restarted the host from PID 27024 to PID 20576 in session
+2, left no staged files, and completed an authenticated pointer probe afterward.

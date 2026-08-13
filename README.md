@@ -131,6 +131,21 @@ ASCII letters, numbers, spaces, hyphens, and underscores. Installation never
 overwrites a launcher or a different binary; an identical binary already used
 by an Ascry host is safely reused.
 
+To update an existing shared host/client installation, run the newly built or
+downloaded binary—not the installed copy:
+
+```sh
+./new-ascry upgrade-installed # client-only installation
+./new-ascry upgrade-host      # replace and restart an installed host
+```
+
+The updater copies beside the destination, executes that exact staged binary as
+a smoke test, and atomically replaces the installed file only after it passes.
+`upgrade-host` then restarts systemd, launchd, or the Windows scheduled task.
+On Windows it stops the interactive host at the last responsible moment so the
+executable can be replaced, retries while Windows releases its image handle,
+and starts the old host again if replacement fails.
+
 The profile pins the expected host identity, so changing DNS, VPN, or forwarded
 addresses cannot silently substitute another host. Profile and key creation
 refuse to overwrite existing files. On Unix they are created with owner-only

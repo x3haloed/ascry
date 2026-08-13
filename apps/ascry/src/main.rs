@@ -208,6 +208,20 @@ fn main() {
             }
             return;
         }
+        Some(command) if command == std::ffi::OsStr::new("upgrade-installed") => {
+            if let Err(error) = service::upgrade_installed(false) {
+                eprintln!("installed application upgrade failed: {error}");
+                std::process::exit(1);
+            }
+            return;
+        }
+        Some(command) if command == std::ffi::OsStr::new("upgrade-host") => {
+            if let Err(error) = service::upgrade_installed(true) {
+                eprintln!("installed host upgrade failed: {error}");
+                std::process::exit(1);
+            }
+            return;
+        }
         Some(command) if command == std::ffi::OsStr::new("serve-config") => {
             let Some(config_path) = arguments.next() else {
                 exit_with_usage("serve-config requires CONFIG_PATH");

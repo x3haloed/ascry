@@ -49,6 +49,7 @@ dependencies = [
  "ascry-protocol",
  "ascry-session",
  "minifb",
+ "windows",
 ]
 
 [[package]]

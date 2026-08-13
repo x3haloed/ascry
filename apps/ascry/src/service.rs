@@ -6,6 +6,233 @@ use std::io::Write as _;
 use std::path::Path;
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows", test))]
 use std::path::PathBuf;
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+use std::process::Command;
+
+pub fn upgrade_installed(restart_host: bool) -> Result<(), Box<dyn Error>> {
+    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+    {
+        let _ = restart_host;
+        return Err("installed application upgrades are not implemented on this platform".into());
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+    {
+        let source = std::env::current_exe()?.canonicalize()?;
+        let destination = installed_binary_path()?;
+        if !destination.exists() {
+            return Err(format!(
+                "Ascry is not installed at {}; run install-host or install-client first",
+                destination.display()
+            )
+            .into());
+        }
+        if source == destination.canonicalize()? {
+            return Err(
+                "run upgrade-installed from the new Ascry binary, not the installed copy".into(),
+            );
+        }
+        let changed = if fs::read(&source)? == fs::read(&destination)? {
+            false
+        } else {
+            let staged = staged_update_path(&destination)?;
+            fs::copy(&source, &staged)?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt as _;
+                fs::set_permissions(&staged, fs::Permissions::from_mode(0o755))?;
+            }
+            let probe = Command::new(&staged).output();
+            match probe {
+                Ok(output) if output.status.success() => {}
+                Ok(output) => {
+                    let _ = fs::remove_file(&staged);
+                    return Err(format!(
+                        "staged Ascry probe failed with {}: {}",
+                        output.status,
+                        String::from_utf8_lossy(&output.stderr).trim()
+                    )
+                    .into());
+                }
+                Err(error) => {
+                    let _ = fs::remove_file(&staged);
+                    return Err(format!("could not run staged Ascry binary: {error}").into());
+                }
+            }
+            #[cfg(target_os = "windows")]
+            let windows_host_stopped = if restart_host {
+                stop_windows_host();
+                std::thread::sleep(std::time::Duration::from_millis(500));
+                true
+            } else {
+                false
+            };
+            if let Err(error) = replace_atomically(&staged, &destination) {
+                let _ = fs::remove_file(&staged);
+                #[cfg(target_os = "windows")]
+                if windows_host_stopped {
+                    let _ = start_windows_host();
+                }
+                return Err(error);
+            }
+            true
+        };
+        println!("installed_binary: {}", destination.display());
+        println!("binary_updated: {changed}");
+        if restart_host {
+            restart_installed_host()?;
+            println!("host_restarted: true");
+        } else {
+            println!("host_restarted: false");
+        }
+        Ok(())
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+fn installed_binary_path() -> Result<PathBuf, Box<dyn Error>> {
+    #[cfg(target_os = "linux")]
+    {
+        let home = PathBuf::from(std::env::var_os("HOME").ok_or("HOME is not available")?);
+        Ok(home.join(".local/bin/ascry"))
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let home = PathBuf::from(std::env::var_os("HOME").ok_or("HOME is not available")?);
+        Ok(home.join("Library/Application Support/Ascry/ascry"))
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let local_app_data =
+            PathBuf::from(std::env::var_os("LOCALAPPDATA").ok_or("LOCALAPPDATA is not available")?);
+        Ok(local_app_data.join("Ascry").join("ascry.exe"))
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+fn staged_update_path(destination: &Path) -> Result<PathBuf, Box<dyn Error>> {
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)?
+        .as_nanos();
+    #[cfg(target_os = "windows")]
+    let file_name = format!(".ascry-update-{}-{nonce}.exe", std::process::id());
+    #[cfg(not(target_os = "windows"))]
+    let file_name = format!(".ascry-update-{}-{nonce}", std::process::id());
+    Ok(destination
+        .parent()
+        .ok_or("installed binary has no parent directory")?
+        .join(file_name))
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows", test))]
+#[cfg_attr(
+    target_os = "windows",
+    allow(unsafe_code, reason = "audited atomic Win32 file replacement boundary")
+)]
+fn replace_atomically(staged: &Path, destination: &Path) -> Result<(), Box<dyn Error>> {
+    #[cfg(not(target_os = "windows"))]
+    {
+        fs::rename(staged, destination)?;
+        Ok(())
+    }
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::ffi::OsStrExt as _;
+        use windows::Win32::Storage::FileSystem::{
+            MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW,
+        };
+        use windows::core::PCWSTR;
+
+        let staged: Vec<_> = staged.as_os_str().encode_wide().chain(Some(0)).collect();
+        let destination: Vec<_> = destination
+            .as_os_str()
+            .encode_wide()
+            .chain(Some(0))
+            .collect();
+        let mut last_error = None;
+        for attempt in 0..20 {
+            let result = unsafe {
+                MoveFileExW(
+                    PCWSTR(staged.as_ptr()),
+                    PCWSTR(destination.as_ptr()),
+                    MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+                )
+            };
+            match result {
+                Ok(()) => return Ok(()),
+                Err(error) => {
+                    last_error = Some(error);
+                    if attempt == 19 {
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                }
+            }
+        }
+        Err(last_error
+            .expect("the replacement loop attempted at least once")
+            .into())
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+fn restart_installed_host() -> Result<(), Box<dyn Error>> {
+    #[cfg(target_os = "linux")]
+    run_checked(
+        Command::new("systemctl").args(["--user", "restart", "ascry-host.service"]),
+        "restart the systemd user host",
+    )?;
+    #[cfg(target_os = "macos")]
+    {
+        let uid = Command::new("id").arg("-u").output()?;
+        if !uid.status.success() {
+            return Err("could not determine the current macOS user id".into());
+        }
+        let target = format!(
+            "gui/{}/com.ascry.host",
+            String::from_utf8(uid.stdout)?.trim()
+        );
+        run_checked(
+            Command::new("launchctl").args(["kickstart", "-k", &target]),
+            "restart the launchd host",
+        )?;
+    }
+    #[cfg(target_os = "windows")]
+    {
+        stop_windows_host();
+        start_windows_host()?;
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "windows")]
+fn stop_windows_host() {
+    let _ = Command::new("schtasks")
+        .args(["/End", "/TN", "AscryHost"])
+        .output();
+}
+
+#[cfg(target_os = "windows")]
+fn start_windows_host() -> Result<(), Box<dyn Error>> {
+    run_checked(
+        Command::new("schtasks").args(["/Run", "/TN", "AscryHost"]),
+        "start the Task Scheduler host",
+    )
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+fn run_checked(command: &mut Command, operation: &str) -> Result<(), Box<dyn Error>> {
+    let output = command.output()?;
+    if output.status.success() {
+        Ok(())
+    } else {
+        Err(format!(
+            "could not {operation}: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        )
+        .into())
+    }
+}
 
 pub fn install_client(config_path: &Path, name: &str) -> Result<(), Box<dyn Error>> {
     #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
@@ -370,6 +597,7 @@ fn windows_task_path(path: &Path) -> Result<&str, Box<dyn Error>> {
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
     #[cfg(target_os = "macos")]
     use std::io::Write as _;
     use std::path::Path;
@@ -378,8 +606,30 @@ mod tests {
 
     use super::{
         launcher_slug, render_cmd_launcher, render_command_launcher, render_desktop_launcher,
-        render_launchd, render_systemd, render_task_scheduler, validate_launcher_name,
+        render_launchd, render_systemd, render_task_scheduler, replace_atomically,
+        validate_launcher_name,
     };
+
+    #[test]
+    fn atomic_replacement_moves_a_complete_staged_file_over_the_destination() {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let directory = std::env::temp_dir().join(format!(
+            "ascry-atomic-replace-test-{}-{nonce}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&directory).unwrap();
+        let destination = directory.join("ascry-installed");
+        let staged = directory.join("ascry-staged");
+        fs::write(&destination, b"old complete binary").unwrap();
+        fs::write(&staged, b"new complete binary").unwrap();
+        replace_atomically(&staged, &destination).unwrap();
+        assert_eq!(fs::read(&destination).unwrap(), b"new complete binary");
+        assert!(!staged.exists());
+        fs::remove_dir_all(directory).unwrap();
+    }
 
     #[test]
     fn client_launchers_quote_profile_paths_without_shell_interpolation() {
