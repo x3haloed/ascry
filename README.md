@@ -36,3 +36,29 @@ Measure full-frame capture independently from file, codec, and network costs:
 ```sh
 DISPLAY=:0 cargo run --release --bin ascry -- benchmark-capture 120
 ```
+
+## Prototype live viewer
+
+The current prototype streams independently decodable QOI frames over a
+versioned, receiver-paced TCP protocol. It suppresses unchanged frames and
+binds to loopback by default because authentication is not implemented yet.
+
+On an X11 Linux host:
+
+```sh
+DISPLAY=:0 cargo run --release --bin ascry -- serve 127.0.0.1:4949 30
+```
+
+Forward the port from a macOS client:
+
+```sh
+ssh -N -L 4949:127.0.0.1:4949 your-linux-host
+```
+
+Then launch the viewer in another terminal:
+
+```sh
+cargo run --release --bin ascry -- view 127.0.0.1:4949
+```
+
+Press Escape or close the window to disconnect.

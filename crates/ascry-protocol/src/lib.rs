@@ -50,6 +50,9 @@ pub enum Codec {
 }
 
 /// Metadata preceding each independently decodable frame.
+///
+/// A zero `payload_length` means the captured pixels are identical to the
+/// preceding frame. The receiver keeps displaying its current pixels.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct FrameHeader {
     pub sequence: u64,
@@ -167,5 +170,21 @@ mod tests {
         let mut wire = Vec::new();
         header.write_to(&mut wire).unwrap();
         assert!(FrameHeader::read_from(wire.as_slice()).is_err());
+    }
+
+    #[test]
+    fn unchanged_frame_is_represented_without_a_payload() {
+        let expected = FrameHeader {
+            sequence: 2,
+            width: 1024,
+            height: 768,
+            capture_micros: 17_000,
+            encode_micros: 0,
+            payload_length: 0,
+            codec: Codec::QoiRgb,
+        };
+        let mut wire = Vec::new();
+        expected.write_to(&mut wire).unwrap();
+        assert_eq!(FrameHeader::read_from(wire.as_slice()).unwrap(), expected);
     }
 }

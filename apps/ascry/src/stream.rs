@@ -25,6 +25,7 @@ pub fn serve(bind_address: &str, target_fps: u32) -> Result<(), Box<dyn Error>> 
     let frame_interval = Duration::from_secs_f64(1.0 / f64::from(target_fps));
     let mut sequence = 0_u64;
     let mut previous_frame_started: Option<Instant> = None;
+    let mut previous_frame: Option<(u16, u16, Vec<u8>)> = None;
     loop {
         read_frame_request(&mut client)?;
         if let Some(previous) = previous_frame_started {
@@ -36,8 +37,14 @@ pub fn serve(bind_address: &str, target_fps: u32) -> Result<(), Box<dyn Error>> 
         previous_frame_started = Some(frame_started);
         let frame = ascry_capture::capture_physical_console(None)?;
         let captured_at = Instant::now();
-        let payload =
-            qoi::encode_to_vec(&frame.rgb, u32::from(frame.width), u32::from(frame.height))?;
+        let unchanged = previous_frame.as_ref().is_some_and(|previous| {
+            previous.0 == frame.width && previous.1 == frame.height && previous.2 == frame.rgb
+        });
+        let payload = if unchanged {
+            Vec::new()
+        } else {
+            qoi::encode_to_vec(&frame.rgb, u32::from(frame.width), u32::from(frame.height))?
+        };
         let encoded_at = Instant::now();
         let header = FrameHeader {
             sequence,
@@ -51,6 +58,7 @@ pub fn serve(bind_address: &str, target_fps: u32) -> Result<(), Box<dyn Error>> 
         header.write_to(&mut client)?;
         client.write_all(&payload)?;
         client.flush()?;
+        previous_frame = Some((frame.width, frame.height, frame.rgb));
         sequence = sequence.wrapping_add(1);
     }
 }
@@ -69,6 +77,7 @@ pub fn view(address: &str) -> Result<(), Box<dyn Error>> {
     let mut display_pixels = Vec::new();
     let mut interval_started = Instant::now();
     let mut interval_frames = 0_u32;
+    let mut interval_updates = 0_u32;
     let mut interval_megabits = 0.0;
 
     loop {
@@ -77,13 +86,18 @@ pub fn view(address: &str) -> Result<(), Box<dyn Error>> {
         let header = FrameHeader::read_from(&mut stream)?;
         let mut payload = vec![0_u8; usize::try_from(header.payload_length)?];
         stream.read_exact(&mut payload)?;
-        let (_, rgb) = qoi::decode_to_vec(&payload)?;
+        let rgb = if payload.is_empty() {
+            None
+        } else {
+            interval_updates += 1;
+            Some(qoi::decode_to_vec(&payload)?.1)
+        };
 
         if window.as_ref().is_none_or(|current| {
             current.get_size() != (usize::from(header.width), usize::from(header.height))
         }) {
             window = Some(Window::new(
-                "Ascry — Linux physical console",
+                "Ascry — physical console",
                 usize::from(header.width),
                 usize::from(header.height),
                 WindowOptions {
@@ -92,14 +106,19 @@ pub fn view(address: &str) -> Result<(), Box<dyn Error>> {
                 },
             )?);
         }
-        let expected_rgb_length = usize::from(header.width) * usize::from(header.height) * 3;
-        if rgb.len() != expected_rgb_length {
-            return Err("decoded frame dimensions do not match its payload".into());
+        if let Some(rgb) = rgb {
+            let expected_rgb_length = usize::from(header.width) * usize::from(header.height) * 3;
+            if rgb.len() != expected_rgb_length {
+                return Err("decoded frame dimensions do not match its payload".into());
+            }
+            display_pixels.clear();
+            display_pixels.extend(rgb.chunks_exact(3).map(|pixel| {
+                u32::from(pixel[0]) << 16 | u32::from(pixel[1]) << 8 | u32::from(pixel[2])
+            }));
         }
-        display_pixels.clear();
-        display_pixels.extend(rgb.chunks_exact(3).map(|pixel| {
-            u32::from(pixel[0]) << 16 | u32::from(pixel[1]) << 8 | u32::from(pixel[2])
-        }));
+        if display_pixels.is_empty() {
+            return Err("host sent an unchanged marker before the initial frame".into());
+        }
 
         let active_window = window.as_mut().expect("window was created above");
         if !active_window.is_open() || active_window.is_key_down(Key::Escape) {
@@ -116,15 +135,17 @@ pub fn view(address: &str) -> Result<(), Box<dyn Error>> {
         let interval = interval_started.elapsed();
         if interval >= Duration::from_secs(1) {
             let fps = f64::from(interval_frames) / interval.as_secs_f64();
+            let updates_per_second = f64::from(interval_updates) / interval.as_secs_f64();
             let megabits = interval_megabits / interval.as_secs_f64();
             println!(
-                "fps={fps:.1} bandwidth_mbps={megabits:.2} capture_ms={:.1} encode_ms={:.1} request_to_render_ms={:.1}",
+                "poll_fps={fps:.1} update_fps={updates_per_second:.1} bandwidth_mbps={megabits:.2} capture_ms={:.1} encode_ms={:.1} request_to_render_ms={:.1}",
                 f64::from(header.capture_micros) / 1_000.0,
                 f64::from(header.encode_micros) / 1_000.0,
                 requested_at.elapsed().as_secs_f64() * 1_000.0,
             );
             interval_started = Instant::now();
             interval_frames = 0;
+            interval_updates = 0;
             interval_megabits = 0.0;
         }
     }

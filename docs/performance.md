@@ -1,0 +1,67 @@
+# Performance observations
+
+These are dated observations from real hardware, not release targets. Repeat
+the documented commands after changes to capture, representation, transport,
+or rendering.
+
+## 2026-08-13: Linux X11 host to macOS viewer
+
+### Environment
+
+- Host: Debian 13 (`x86_64`), Xorg 21.1.16, 1024×768 at 60 Hz
+- Host graphics: ASPEED `1a03:2000`, framebuffer only, no render node
+- Client: macOS development machine
+- Path: TCP over an SSH tunnel on the local network
+- Build: optimized Rust 1.97.1 host and stable Rust client
+- Stream: 30 fps ceiling, RGB24 capture, QOI keyframes, unchanged-frame
+  suppression, receiver-driven backpressure
+
+### Reproduction
+
+```sh
+# Host
+DISPLAY=:0 target/release/ascry serve 127.0.0.1:4949 30
+
+# Client, with an SSH tunnel already forwarding port 4949
+target/release/ascry view 127.0.0.1:4949
+```
+
+Capture-only baseline:
+
+```text
+frames: 120
+elapsed_ms: 2297.80
+frames_per_second: 52.22
+raw_megabits_per_second: 985.69
+```
+
+### Observations
+
+| Scenario | Poll rate | Update rate | Bandwidth | Request to render |
+| --- | ---: | ---: | ---: | ---: |
+| Repeated whole-frame QOI before suppression | 13–30 fps | Same as poll | 24–55 Mbit/s | Typically 35–112 ms, with larger stalls |
+| Static desktop with suppression | 25–30 fps | 0 fps | ~0.01 Mbit/s | Typically 28–44 ms |
+| Two-second X11 message appearing/disappearing | 14–23 fps | 1–3 fps | 1.8–5.4 Mbit/s | Typically 52–128 ms |
+
+Representative process samples during the suppressed stream:
+
+| Endpoint | CPU | RSS |
+| --- | ---: | ---: |
+| Linux host | 43.9% | 10.5 MiB |
+| macOS viewer | 3.4% | 87.5 MiB |
+
+Linux CPU percentage is approximately a fraction of one logical core, not of
+the 32-core machine as a whole.
+
+### Decision-relevant learning
+
+- Basic X11 `GetImage` full-frame capture is fast enough to remain the initial
+  compatibility fallback on this weak graphics device.
+- Receiver-driven requests prevent stale-frame accumulation and naturally
+  lower delivered frame rate when the viewer or link cannot keep up.
+- Suppressing identical frames makes a static desktop inexpensive on the wire,
+  but capture still consumes significant host CPU because every poll reads and
+  compares the whole screen.
+- Whole-frame QOI is not a constrained-link solution while the screen changes.
+  The next representation experiment should preserve receiver backpressure and
+  compare changed-region delivery against a lossy inter-frame video codec.
