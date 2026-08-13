@@ -1,0 +1,12 @@
+# Rust build output (workspace and nested target directories)
+/target/
+**/target/
+
+# Local performance-instrumentation output
+*.profraw
+perf.data
+perf.data.old
+
+# Operating-system metadata
+.DS_Store
+Thumbs.db
