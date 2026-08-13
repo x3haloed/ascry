@@ -40,6 +40,16 @@ fn main() {
             }
             return;
         }
+        Some(command) if command == std::ffi::OsStr::new("benchmark-media") => {
+            let width = parse_benchmark_argument(&mut arguments, 1920);
+            let height = parse_benchmark_argument(&mut arguments, 1080);
+            let frame_count = parse_benchmark_argument(&mut arguments, 120);
+            if let Err(error) = benchmark_media(width, height, frame_count) {
+                eprintln!("media benchmark failed: {error}");
+                std::process::exit(1);
+            }
+            return;
+        }
         Some(command) if command == std::ffi::OsStr::new("serve") => {
             let Some(identity_path) = arguments.next() else {
                 exit_with_usage("serve requires IDENTITY_PATH and AUTHORIZED_CLIENT_KEY");
@@ -457,6 +467,82 @@ fn benchmark_capture(frame_count: u32) -> Result<(), Box<dyn std::error::Error>>
     println!("frames_per_second: {frames_per_second:.2}");
     println!("raw_megabits_per_second: {raw_megabits_per_second:.2}");
     println!("checksum: {checksum:016x}");
+    Ok(())
+}
+
+fn parse_benchmark_argument(arguments: &mut std::env::ArgsOs, default: u16) -> u16 {
+    arguments
+        .next()
+        .and_then(|value| value.to_str()?.parse().ok())
+        .unwrap_or(default)
+}
+
+fn benchmark_media(
+    width: u16,
+    height: u16,
+    frame_count: u16,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use ascry_media::{
+        AdaptiveQoiEncoder, QoiDecoder, RawFrame, VideoDecoder as _, VideoEncoder as _,
+    };
+
+    if width == 0 || height == 0 || frame_count == 0 {
+        return Err("width, height, and frame count must be greater than zero".into());
+    }
+    let pixel_count = usize::from(width)
+        .checked_mul(usize::from(height))
+        .ok_or("benchmark dimensions overflow")?;
+    let mut encoder = AdaptiveQoiEncoder::default();
+    let mut decoder = QoiDecoder;
+    let mut encoded_megabits = 0.0;
+    let mut encode_times = Vec::with_capacity(usize::from(frame_count));
+    let mut decode_times = Vec::with_capacity(usize::from(frame_count));
+    let benchmark_started = Instant::now();
+    for frame_index in 0..frame_count {
+        let mut rgb = Vec::with_capacity(pixel_count * 3);
+        for pixel in 0..pixel_count {
+            let x = pixel % usize::from(width);
+            let y = pixel / usize::from(width);
+            let phase = usize::from(frame_index) * 13;
+            rgb.push(u8::try_from((x + phase) & 0xff)?);
+            rgb.push(u8::try_from((y * 3 + phase * 2) & 0xff)?);
+            rgb.push(u8::try_from(((x ^ y) + phase * 5) & 0xff)?);
+        }
+        let encode_started = Instant::now();
+        let update = encoder.encode(RawFrame { width, height, rgb })?;
+        encode_times.push(encode_started.elapsed());
+        encoded_megabits += f64::from(u32::try_from(update.payload.len())?) * 8.0 / 1_000_000.0;
+        let decode_started = Instant::now();
+        let _ = decoder.decode(update.codec, width, height, &update.payload)?;
+        decode_times.push(decode_started.elapsed());
+    }
+    let elapsed = benchmark_started.elapsed();
+    encode_times.sort_unstable();
+    decode_times.sort_unstable();
+    let percentile = |samples: &[std::time::Duration], numerator: usize| {
+        let index = (samples.len() - 1) * numerator / 100;
+        samples[index].as_secs_f64() * 1_000.0
+    };
+    let frames = f64::from(frame_count);
+    let seconds_at_sixty_fps = frames / 60.0;
+    let wire_mbps_at_sixty_fps = encoded_megabits / seconds_at_sixty_fps;
+    println!("scenario: deterministic-full-motion");
+    println!("dimensions: {width}x{height}");
+    println!("frames: {frame_count}");
+    println!("benchmark_fps: {:.2}", frames / elapsed.as_secs_f64());
+    println!("encode_ms_p50: {:.2}", percentile(&encode_times, 50));
+    println!("encode_ms_p95: {:.2}", percentile(&encode_times, 95));
+    println!("decode_ms_p50: {:.2}", percentile(&decode_times, 50));
+    println!("decode_ms_p95: {:.2}", percentile(&decode_times, 95));
+    println!("wire_mbps_at_60fps: {wire_mbps_at_sixty_fps:.2}");
+    println!(
+        "meets_60fps_encode_budget: {}",
+        percentile(&encode_times, 95) <= 16.67
+    );
+    println!(
+        "meets_60fps_decode_budget: {}",
+        percentile(&decode_times, 95) <= 16.67
+    );
     Ok(())
 }
 

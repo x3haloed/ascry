@@ -4,6 +4,32 @@ These are dated observations from real hardware, not release targets. Repeat
 the documented commands after changes to capture, representation, transport,
 or rendering.
 
+## 2026-08-13: deterministic full-motion compatibility-codec baseline
+
+`benchmark-media` generates a deterministic frame whose entire 24-bit RGB
+surface changes each iteration, then runs the same adaptive QOI encoder and QOI
+decoder used by a session. It makes the worst-case motion cost reproducible
+without relying on what happened to be visible on a physical console:
+
+```sh
+target/release/ascry benchmark-media 1920 1080 60
+```
+
+On the Apple M1 development machine, the optimized build measured 41.19
+frames/s overall, 17.06 ms median and 17.63 ms p95 encode time, 4.01 ms median
+and 4.63 ms p95 decode time, and a projected 1492.56 Mbit/s at 1080p60. Decode
+fits a 16.67 ms frame budget; encode does not, and the wire rate is unsuitable
+even on a fast local network.
+
+This deliberately high-change workload is not a perceptual video-quality
+comparison. It establishes a hard architectural boundary: changed-region QOI
+remains valuable for static and ordinary desktop use, but cannot be the
+high-motion path. A negotiated, lossy inter-frame codec with platform hardware
+capture/encode/decode is required for the Moonlight-class outcome. Future fast
+paths must rerun this command (or a codec-specific equivalent) and report p95
+encode/decode time and projected 60 fps bandwidth rather than only visual
+smoothness.
+
 ## 2026-08-13: Linux X11 host to macOS viewer
 
 ### Environment
