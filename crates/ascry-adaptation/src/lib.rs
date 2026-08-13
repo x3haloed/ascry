@@ -6,6 +6,8 @@ use std::time::Duration;
 #[derive(Clone, Copy, Debug)]
 pub struct DeliverySample {
     pub request_to_render: Duration,
+    /// Number of bounded frame requests represented by the request age.
+    pub request_depth: u8,
     pub payload_bytes: u32,
     pub changed: bool,
 }
@@ -43,14 +45,13 @@ impl CadenceController {
     /// Incorporates delivery evidence and returns whether the target changed.
     pub fn observe(&mut self, sample: DeliverySample) -> bool {
         let interval = Duration::from_secs_f64(1.0 / f64::from(self.target_fps));
+        let service_latency = sample.request_to_render / u32::from(sample.request_depth.max(1));
         let severe = sample.changed
             && sample.payload_bytes > 0
-            && sample.request_to_render
-                > interval.saturating_mul(4).max(Duration::from_millis(500));
+            && service_latency > interval.saturating_mul(4).max(Duration::from_millis(500));
         let slow = sample.changed
             && sample.payload_bytes > 0
-            && sample.request_to_render
-                > interval.saturating_mul(2).max(Duration::from_millis(120));
+            && service_latency > interval.saturating_mul(2).max(Duration::from_millis(120));
 
         if severe || (slow && self.slow_changed_samples >= 1) {
             let old = self.target_fps;
@@ -66,8 +67,7 @@ impl CadenceController {
         }
 
         self.slow_changed_samples = 0;
-        let responsive =
-            sample.request_to_render <= interval.saturating_add(Duration::from_millis(75));
+        let responsive = service_latency <= interval.saturating_add(Duration::from_millis(75));
         if responsive && self.target_fps < self.maximum_fps {
             self.responsive_samples = self.responsive_samples.saturating_add(1);
             let recovery_samples = u16::from(self.target_fps).saturating_mul(3);
@@ -92,6 +92,7 @@ mod tests {
     fn sample(milliseconds: u64, changed: bool) -> DeliverySample {
         DeliverySample {
             request_to_render: Duration::from_millis(milliseconds),
+            request_depth: 1,
             payload_bytes: u32::from(changed) * 1_000_000,
             changed,
         }
@@ -122,5 +123,19 @@ mod tests {
             controller.observe(sample(50, false));
         }
         assert_eq!(controller.target_fps(), 8);
+    }
+
+    #[test]
+    fn bounded_request_age_is_normalized_to_per_frame_service_latency() {
+        let mut controller = CadenceController::new(60);
+        let pipelined = DeliverySample {
+            request_to_render: Duration::from_millis(200),
+            request_depth: 2,
+            payload_bytes: 1_000_000,
+            changed: true,
+        };
+        assert!(!controller.observe(pipelined));
+        assert!(!controller.observe(pipelined));
+        assert_eq!(controller.target_fps(), 60);
     }
 }

@@ -298,10 +298,13 @@ command exits, and never changes the normal host listener's rule that a client
 must already be listed.
 
 Hosts default to `media = adaptive-qoi`, which is independently decodable and
-works on weak systems. Set `media = h264` to opt into the current software
-H.264 reference path. The authenticated client advertises both and rejects any
-selection outside its offer. H.264 substantially reduces full-motion bandwidth,
-but its software encoder is not the final high-frame-rate hardware path.
+works on weak systems. Set `media = h264` to opt into inter-frame video. Windows
+uses same-device Desktop Duplication, GPU color conversion, and Media Foundation
+hardware H.264 when this mode is selected; Linux and macOS currently retain the
+portable software reference encoder. The authenticated client advertises both
+families and rejects any selection outside its offer. H.264 viewers keep at most
+two frame requests outstanding to overlap decode with host production, while
+Adaptive QOI retains one-request backpressure for constrained links.
 
 Windows GPU diagnostics must execute in the logged-in graphical session, not
 through an SSH service session. Temporarily add

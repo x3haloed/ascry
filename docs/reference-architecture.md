@@ -42,11 +42,10 @@ Every authenticated protocol-v3 session now begins with a receiver media offer
 and a host selection. The offer bounds resolution and cadence and independently
 advertises adaptive QOI, H.264, HEVC, and AV1 families. The host must select
 inside those bounds before it may accept frame or input traffic; invalid mode
-bits, limits, repeated negotiation, and reserved fields are rejected. Only
-adaptive QOI is implemented and advertised today. The other stable family IDs
-make hardware codec integration an explicit negotiated addition rather than a
-flag inferred from platform or an incompatible replacement of the desktop
-fallback.
+bits, limits, repeated negotiation, and reserved fields are rejected. Adaptive
+QOI and H.264 are implemented and advertised today; HEVC and AV1 retain stable
+family IDs for future negotiated additions rather than flags inferred from a
+platform or incompatible replacements of the desktop fallback.
 
 ### Windows compatibility path
 
@@ -60,10 +59,9 @@ D3D11 device, duplication session, and staging texture; GDI is selected
 automatically when initialization is unavailable. After the initial frame,
 acquisition is nonblocking so an unchanged desktop reuses the latest pixels
 instead of spending most of a frame interval waiting for a new compositor
-update. The current common media representation still reads the texture back,
-converts BGRA to owned RGB, and clones unchanged frames. A hardware encoder
-must accept the retained D3D11 texture directly rather than treating this CPU
-readback as the high-performance endpoint.
+update. The compatibility media representation reads the texture back, converts
+BGRA to owned RGB, and clones unchanged frames. The Windows H.264 source instead
+keeps capture, color conversion, and encoding on the retained D3D11 device.
 
 Windows hardware encoders are discovered through `MFTEnumEx` with an NV12 input,
 H.264 output, and `MFT_ENUM_FLAG_HARDWARE`. A candidate is suitable for the
@@ -90,9 +88,8 @@ unlock, device-manager association, full media types, begin/start notifications,
 need-input/have-output events, a four-surface in-flight ceiling, timestamps, and
 drain completion. NV12 textures are initialized with explicit planar pitch data
 at creation time; the AMD driver terminated 1080p `UpdateSubresource` uploads,
-while `D3D11_SUBRESOURCE_DATA` was stable. This result narrows the remaining live
-path to GPU color conversion and capture-surface ownership rather than encoder
-availability or throughput.
+while `D3D11_SUBRESOURCE_DATA` was stable. That probe established the contract
+later used by the production GPU color-conversion and capture-surface path.
 
 Desktop Duplication is session-scoped on the Windows test system. A probe
 launched through OpenSSH under the same owner account returns
@@ -122,6 +119,19 @@ content, and payload presence into a bounded cadence ceiling carried by the
 versioned protocol; it depends on neither transport nor codecs. Codec quality
 and bitrate remain a separate future control dimension so a hardware video
 implementation can replace QOI without replacing link policy.
+
+Request depth is codec-sensitive. Adaptive QOI permits exactly one outstanding
+frame, preserving minimum latency and memory on constrained links. H.264 permits
+two: while the host produces the already-queued frame, the client can decode and
+present the prior inter-frame. The interactive viewer sends input before it
+replenishes this bounded window, so control does not sit behind an avoidable new
+request. Adaptation divides request age by the bounded depth to recover per-frame
+service latency and ignores the initial window fill; otherwise intentional
+queueing and H.264 keyframe priming look like a congested link. Measurements show
+the window removes a real stop-and-wait ceiling, but also show that deeper queues
+would trade input latency for headline frame rate.
+Reaching 60 fps without that trade requires concurrent media and control flow,
+not unbounded frame requests.
 
 ### Session recovery
 

@@ -83,6 +83,27 @@ units it receives, allowing tools such as FFmpeg to validate the elementary
 stream. The dump contains screen content and must be protected or deleted like
 a recording; the variable is intentionally opt-in and is ignored by viewers.
 
+Raising the same installed host to 60 fps initially delivered only 26.69 fps:
+capture remained 0.02/0.18 ms and hardware encode 5.88/7.73 ms p50/p95, proving
+that the codec was no longer the ceiling. Instrumentation separated portable
+decode at 8.23/11.62 ms from a 15.27/49.87 ms socket wait. A bounded two-request
+H.264 window then overlapped client decode with production and reached 45.50 fps
+when replenished immediately. The interactive latency policy replenishes after
+decode and input handling; the equivalent benchmark delivered 35.15 fps rather
+than queueing another video request ahead of control. The first real viewer run
+then revealed that raw request age includes the intentional two-frame window:
+cadence collapsed from 60 to 2 fps. Normalizing that signal to per-frame service
+latency and ignoring the initial window fill fixed the policy interaction. The
+actual macOS window, decoder, presentation, and input loop subsequently held its
+60 fps target and presented sustained 44–50 fps intervals at 1080p.
+
+Adaptive QOI retains a one-request window and, after the host was restored to
+its normal 30 fps mode, delivered 28.47 fps at 0.32 Mbit/s in a 120-frame run
+and 28.36 fps at 0.63 Mbit/s in a 60-frame confirmation on the mostly static
+console. This establishes the next high-end boundary precisely: concurrent
+media/control flow is needed to approach 60 fps without buying throughput with
+queued input latency.
+
 ## 2026-08-13: deterministic full-motion compatibility-codec baseline
 
 `benchmark-media` generates a deterministic frame whose entire 24-bit RGB

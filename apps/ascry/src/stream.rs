@@ -438,6 +438,10 @@ pub fn probe_key(
 /// # Errors
 ///
 /// Returns an error for connection, authentication, protocol, codec, or I/O failure.
+#[allow(
+    clippy::too_many_lines,
+    reason = "benchmark keeps one measured frame pipeline visible end to end"
+)]
 pub fn benchmark(
     address: &str,
     identity: &StaticIdentity,
@@ -455,11 +459,20 @@ pub fn benchmark(
     let mut decoder = media_decoder(selection.mode)?;
     let mut request = Vec::new();
     let mut round_trip = Vec::with_capacity(usize::from(frame_count));
+    let mut receive_wait = Vec::with_capacity(usize::from(frame_count));
+    let mut decode = Vec::with_capacity(usize::from(frame_count));
     let mut capture = Vec::with_capacity(usize::from(frame_count));
     let mut encode = Vec::with_capacity(usize::from(frame_count));
     let mut payload_megabits = 0.0;
     let started = Instant::now();
-    for frame_index in 0..frame_count {
+    let request_depth = if selection.mode == MediaMode::H264 {
+        2_u16
+    } else {
+        1_u16
+    };
+    let mut outstanding = std::collections::VecDeque::with_capacity(usize::from(request_depth));
+    let mut requests_sent = 0_u16;
+    while requests_sent < frame_count.min(request_depth) {
         request.clear();
         write_frame_request(
             FrameRequest {
@@ -467,9 +480,17 @@ pub fn benchmark(
             },
             &mut request,
         )?;
-        let requested_at = Instant::now();
+        outstanding.push_back(Instant::now());
         channel.send(&request)?;
+        requests_sent += 1;
+    }
+    for frame_index in 0..frame_count {
+        let receive_started = Instant::now();
         let response = channel.receive()?;
+        receive_wait.push(receive_started.elapsed());
+        let requested_at = outstanding
+            .pop_front()
+            .ok_or("frame arrived without an outstanding request")?;
         round_trip.push(requested_at.elapsed());
         let mut response = response.as_slice();
         let header = FrameHeader::read_from(&mut response)?;
@@ -480,6 +501,7 @@ pub fn benchmark(
             let mut dump = OpenOptions::new().create(true).append(true).open(path)?;
             dump.write_all(response)?;
         }
+        let decode_started = Instant::now();
         if let Err(error) = decoder.decode(header.codec, header.width, header.height, response) {
             let mut prefix = String::new();
             for byte in response.iter().take(16) {
@@ -493,12 +515,27 @@ pub fn benchmark(
             )
             .into());
         }
+        decode.push(decode_started.elapsed());
         capture.push(Duration::from_micros(u64::from(header.capture_micros)));
         encode.push(Duration::from_micros(u64::from(header.encode_micros)));
         payload_megabits += f64::from(header.payload_length) * 8.0 / 1_000_000.0;
+        if requests_sent < frame_count {
+            request.clear();
+            write_frame_request(
+                FrameRequest {
+                    target_fps: selection.maximum_fps,
+                },
+                &mut request,
+            )?;
+            outstanding.push_back(Instant::now());
+            channel.send(&request)?;
+            requests_sent += 1;
+        }
     }
     send_disconnect(&mut channel)?;
     round_trip.sort_unstable();
+    receive_wait.sort_unstable();
+    decode.sort_unstable();
     capture.sort_unstable();
     encode.sort_unstable();
     let elapsed = started.elapsed();
@@ -508,6 +545,8 @@ pub fn benchmark(
     print_duration_percentiles("capture_ms", &capture);
     print_duration_percentiles("encode_ms", &encode);
     print_duration_percentiles("request_to_receive_ms", &round_trip);
+    print_duration_percentiles("socket_wait_ms", &receive_wait);
+    print_duration_percentiles("decode_ms", &decode);
     println!(
         "bandwidth_mbps: {:.2}",
         payload_megabits / elapsed.as_secs_f64()
@@ -650,7 +689,7 @@ fn view_attempt(
     expected_host: &[u8; 32],
     ready: &mut dyn FnMut(),
 ) -> Result<(), Box<dyn Error>> {
-    use std::collections::HashSet;
+    use std::collections::{HashSet, VecDeque};
 
     use minifb::{Window, WindowOptions};
 
@@ -674,8 +713,14 @@ fn view_attempt(
     let mut previous_pointer = None;
     let mut was_active = false;
     let mut decoder = media_decoder(selection.mode)?;
-
-    loop {
+    let request_depth = if selection.mode == MediaMode::H264 {
+        2
+    } else {
+        1
+    };
+    let mut outstanding = VecDeque::with_capacity(request_depth);
+    let mut adaptation_warmup = request_depth;
+    while outstanding.len() < request_depth {
         frame_request.clear();
         write_frame_request(
             FrameRequest {
@@ -683,9 +728,15 @@ fn view_attempt(
             },
             &mut frame_request,
         )?;
-        let requested_at = Instant::now();
+        outstanding.push_back(Instant::now());
         channel.send(&frame_request)?;
+    }
+
+    loop {
         let response = channel.receive()?;
+        let requested_at = outstanding
+            .pop_front()
+            .ok_or("frame arrived without an outstanding request")?;
         let mut response = response.as_slice();
         let header = FrameHeader::read_from(&mut response)?;
         if response.len() != usize::try_from(header.payload_length)? {
@@ -721,6 +772,9 @@ fn view_attempt(
 
         let active_window = window.as_mut().expect("window was created above");
         if !active_window.is_open() {
+            while outstanding.pop_front().is_some() {
+                let _ = channel.receive()?;
+            }
             send_input(&mut channel, InputEvent::ReleaseAll)?;
             send_disconnect(&mut channel)?;
             return Ok(());
@@ -750,13 +804,26 @@ fn view_attempt(
         was_active = is_active;
 
         let request_to_render = requested_at.elapsed();
-        if cadence.observe(DeliverySample {
+        if adaptation_warmup > 0 {
+            adaptation_warmup -= 1;
+        } else if cadence.observe(DeliverySample {
             request_to_render,
+            request_depth: u8::try_from(request_depth)?,
             payload_bytes: header.payload_length,
             changed,
         }) {
             println!("adapted_target_fps={}", cadence.target_fps());
         }
+
+        frame_request.clear();
+        write_frame_request(
+            FrameRequest {
+                target_fps: cadence.target_fps(),
+            },
+            &mut frame_request,
+        )?;
+        outstanding.push_back(Instant::now());
+        channel.send(&frame_request)?;
 
         interval_frames += 1;
         interval_megabits += f64::from(header.payload_length + 32) * 8.0 / 1_000_000.0;
