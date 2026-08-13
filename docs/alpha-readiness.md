@@ -20,12 +20,11 @@ synthesis, or Moonlight performance parity on every platform.
 | Replaceable boundaries | Capture, input, media encode/decode, session transport, adaptation, and presentation remain separate crates/traits or application boundaries | Proven by current source structure |
 | Reference-project independence | Moonlight Qt and RustDesk revisions and architectural lessons are documented; neither checkout participates in Ascry's build or repository | Proven |
 
-## Remaining alpha release decision
+## Alpha release decision
 
-The repository has no license file. Source availability alone grants no general
-right to use, modify, or redistribute the project, so Ascry cannot truthfully be
-called open source or free for personal use until its owner chooses and commits
-an OSI-approved license.
+Ascry is dual-licensed under MIT or Apache-2.0. The committed license texts and
+matching Rust package metadata make the source open source and free for personal
+use, modification, and redistribution.
 
 ## Post-alpha / publication work
 

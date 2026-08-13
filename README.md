@@ -26,6 +26,11 @@ macOS, and Windows; see [docs/builds.md](docs/builds.md).
 The requirement-by-requirement personal-access alpha audit is maintained in
 [docs/alpha-readiness.md](docs/alpha-readiness.md).
 
+## License
+
+Ascry is dual-licensed under the [MIT license](LICENSE-MIT) or the
+[Apache License 2.0](LICENSE-APACHE), at your option.
+
 On an X11 Linux host, capture one frame from the physical console with:
 
 ```sh
