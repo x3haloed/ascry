@@ -66,5 +66,21 @@ pub fn client(config_path: &Path) -> Result<(), Box<dyn Error>> {
     for address in resolved {
         println!("resolved_address: {address}");
     }
+    if let Some(tunnel) = &config.ssh_tunnel {
+        println!("ssh_tunnel: enabled");
+        println!("ssh_target: {}", tunnel.target);
+        println!("ssh_destination: {}", tunnel.destination);
+        println!(
+            "ssh_identity: {}",
+            tunnel
+                .identity_path
+                .as_deref()
+                .map_or("SSH configuration/default".into(), |path| path
+                    .display()
+                    .to_string())
+        );
+    } else {
+        println!("ssh_tunnel: disabled");
+    }
     Ok(())
 }

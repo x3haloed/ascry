@@ -122,3 +122,18 @@ operating-system TCP timeouts when home or VPN DNS publishes unusable global
 IPv6 records. This ordering changes availability only: every successful socket
 must still complete Noise authentication against the pinned host key before any
 capture or input message is accepted.
+
+Optional SSH tunnel profiles preserve the same trust split. OpenSSH supplies an
+encrypted route through an existing owner-managed account, while the Ascry
+Noise handshake still authenticates the separately pinned host key. The tunnel
+is launched directly as an argument vector—never through a command shell—with
+batch authentication and `ExitOnForwardFailure`. Profile parsing rejects
+option-like or whitespace-bearing SSH targets, incomplete tunnel settings, and
+any local forward address that resolves outside loopback.
+
+The viewer does not rely only on normal destructor cleanup. It starts a minimal
+copy of the Ascry executable as a tunnel supervisor and holds that supervisor's
+stdin pipe open. Normal disconnect closes the pipe; process termination closes
+it in the operating system. In both cases the supervisor kills and waits for
+its OpenSSH child. A live forced-termination test on macOS confirmed that the
+supervisor and SSH process both disappeared within two seconds.

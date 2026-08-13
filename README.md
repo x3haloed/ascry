@@ -142,6 +142,22 @@ avoid long stalls from globally advertised but locally unreachable IPv6 records
 common on mixed home and VPN networks. The pinned host key—not address family or
 DNS—is still the authority.
 
+If the host is intentionally reachable only through SSH, create a managed-tunnel
+profile instead:
+
+```sh
+cargo run --release --bin ascry -- \
+  client-init-ssh ~/.config/ascry/my-linux/client.conf \
+  HOST_PUBLIC_KEY 127.0.0.1:4951 user@ssh-host 127.0.0.1:4949 \
+  ~/.ssh/id_ed25519
+```
+
+The SSH identity argument is optional; omit it to use normal OpenSSH agent and
+configuration resolution. `connect` starts OpenSSH directly without a shell,
+requires batch mode and successful forwarding, binds only to loopback, and
+tears the tunnel down with the viewer. A small child supervisor watches a
+parent-owned pipe, so it also removes SSH if the viewer crashes or is terminated.
+
 Close the viewer window to disconnect.
 
 While the viewer is focused, its pointer, buttons, wheel, and common
@@ -178,6 +194,12 @@ Windows session from the stable installed binary. Windows client installation
 was independently exercised against an isolated per-user layout; its copied
 binary matched the native release hash and its Desktop launcher resolved the
 expected profile.
+
+The installed macOS `Linux Resident` launcher was additionally verified through
+an automatically managed SSH tunnel to the Linux host. Linux authenticated its
+dedicated `macbook` identity against the 1024×768 physical X11 console. A forced
+viewer termination then removed both the tunnel supervisor and OpenSSH child
+within two seconds, demonstrating cleanup beyond the normal close-window path.
 
 ## Unattended host autostart
 

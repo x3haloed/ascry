@@ -124,6 +124,47 @@ fn main() {
             }
             return;
         }
+        Some(command) if command == std::ffi::OsStr::new("client-init-ssh") => {
+            let Some(config_path) = arguments.next() else {
+                exit_with_usage(
+                    "client-init-ssh requires CONFIG_PATH HOST_PUBLIC_KEY LOCAL_ADDRESS SSH_TARGET SSH_DESTINATION [SSH_IDENTITY]",
+                );
+            };
+            let Some(host_key) = arguments.next().and_then(|value| value.into_string().ok()) else {
+                exit_with_usage("client-init-ssh requires the host public key");
+            };
+            let Some(local_address) = arguments.next().and_then(|value| value.into_string().ok())
+            else {
+                exit_with_usage("client-init-ssh requires a local loopback address");
+            };
+            let Some(ssh_target) = arguments.next().and_then(|value| value.into_string().ok())
+            else {
+                exit_with_usage("client-init-ssh requires an SSH target");
+            };
+            let Some(ssh_destination) = arguments.next().and_then(|value| value.into_string().ok())
+            else {
+                exit_with_usage("client-init-ssh requires an SSH destination");
+            };
+            let ssh_identity = arguments.next();
+            let result = identity::parse_public(&host_key).and_then(|host_key| {
+                client_config::create_ssh(
+                    Path::new(&config_path),
+                    &host_key,
+                    &local_address,
+                    &ssh_target,
+                    &ssh_destination,
+                    ssh_identity.as_deref().map(Path::new),
+                )
+            });
+            match result {
+                Ok(identity) => println!("{}", identity::encode_key(identity.public_key())),
+                Err(error) => {
+                    eprintln!("SSH client initialization failed: {error}");
+                    std::process::exit(1);
+                }
+            }
+            return;
+        }
         Some(command) if command == std::ffi::OsStr::new("doctor") => {
             let operation = arguments.next();
             let Some(config_path) = arguments.next() else {
@@ -224,6 +265,15 @@ fn main() {
             };
             let result = client_config::load(Path::new(&config_path)).and_then(|config| {
                 let identity = identity::load(&config.identity_path)?;
+                let _tunnel = match &config.ssh_tunnel {
+                    Some(tunnel) => Some(network::SshTunnel::start(
+                        &config.address,
+                        &tunnel.target,
+                        &tunnel.destination,
+                        tunnel.identity_path.as_deref(),
+                    )?),
+                    None => None,
+                };
                 stream::view(&config.address, &identity, &config.expected_host)
             });
             if let Err(error) = result {
@@ -290,6 +340,33 @@ fn main() {
             });
             if let Err(error) = result {
                 eprintln!("key probe failed: {error}");
+                std::process::exit(1);
+            }
+            return;
+        }
+        Some(command) if command == std::ffi::OsStr::new("ssh-tunnel-watch") => {
+            let Some(local_address) = arguments.next().and_then(|value| value.into_string().ok())
+            else {
+                exit_with_usage(
+                    "ssh-tunnel-watch requires LOCAL_ADDRESS SSH_TARGET SSH_DESTINATION [SSH_IDENTITY]",
+                );
+            };
+            let Some(ssh_target) = arguments.next().and_then(|value| value.into_string().ok())
+            else {
+                exit_with_usage("ssh-tunnel-watch requires an SSH target");
+            };
+            let Some(ssh_destination) = arguments.next().and_then(|value| value.into_string().ok())
+            else {
+                exit_with_usage("ssh-tunnel-watch requires an SSH destination");
+            };
+            let ssh_identity = arguments.next();
+            if let Err(error) = network::watch_ssh_tunnel(
+                &local_address,
+                &ssh_target,
+                &ssh_destination,
+                ssh_identity.as_deref().map(Path::new),
+            ) {
+                eprintln!("SSH tunnel supervisor failed: {error}");
                 std::process::exit(1);
             }
             return;
