@@ -21,6 +21,8 @@ cargo run --bin ascry
 ```
 
 The executable currently probes the baseline capabilities of the build target.
+Native CI also publishes commit-addressed optimized binaries for Ubuntu,
+macOS, and Windows; see [docs/builds.md](docs/builds.md).
 
 On an X11 Linux host, capture one frame from the physical console with:
 
