@@ -1,0 +1,126 @@
+//! Receiver-side streaming policy independent of transport, codecs, and UI.
+
+use std::time::Duration;
+
+/// One completed receiver-paced frame exchange.
+#[derive(Clone, Copy, Debug)]
+pub struct DeliverySample {
+    pub request_to_render: Duration,
+    pub payload_bytes: u32,
+    pub changed: bool,
+}
+
+/// Bounded multiplicative-decrease/additive-recovery cadence policy.
+pub struct CadenceController {
+    maximum_fps: u8,
+    target_fps: u8,
+    slow_changed_samples: u8,
+    responsive_samples: u16,
+}
+
+impl CadenceController {
+    /// Creates a controller whose output always remains in `2..=maximum_fps`.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the maximum is outside `2..=240`.
+    #[must_use]
+    pub fn new(maximum_fps: u8) -> Self {
+        assert!((2..=240).contains(&maximum_fps));
+        Self {
+            maximum_fps,
+            target_fps: maximum_fps,
+            slow_changed_samples: 0,
+            responsive_samples: 0,
+        }
+    }
+
+    #[must_use]
+    pub const fn target_fps(&self) -> u8 {
+        self.target_fps
+    }
+
+    /// Incorporates delivery evidence and returns whether the target changed.
+    pub fn observe(&mut self, sample: DeliverySample) -> bool {
+        let interval = Duration::from_secs_f64(1.0 / f64::from(self.target_fps));
+        let severe = sample.changed
+            && sample.payload_bytes > 0
+            && sample.request_to_render
+                > interval.saturating_mul(4).max(Duration::from_millis(500));
+        let slow = sample.changed
+            && sample.payload_bytes > 0
+            && sample.request_to_render
+                > interval.saturating_mul(2).max(Duration::from_millis(120));
+
+        if severe || (slow && self.slow_changed_samples >= 1) {
+            let old = self.target_fps;
+            self.target_fps = (self.target_fps / 2).max(2);
+            self.slow_changed_samples = 0;
+            self.responsive_samples = 0;
+            return self.target_fps != old;
+        }
+        if slow {
+            self.slow_changed_samples += 1;
+            self.responsive_samples = 0;
+            return false;
+        }
+
+        self.slow_changed_samples = 0;
+        let responsive =
+            sample.request_to_render <= interval.saturating_add(Duration::from_millis(75));
+        if responsive && self.target_fps < self.maximum_fps {
+            self.responsive_samples = self.responsive_samples.saturating_add(1);
+            let recovery_samples = u16::from(self.target_fps).saturating_mul(3);
+            if self.responsive_samples >= recovery_samples {
+                self.responsive_samples = 0;
+                self.target_fps = self.target_fps.saturating_add(1).min(self.maximum_fps);
+                return true;
+            }
+        } else {
+            self.responsive_samples = 0;
+        }
+        false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::{CadenceController, DeliverySample};
+
+    fn sample(milliseconds: u64, changed: bool) -> DeliverySample {
+        DeliverySample {
+            request_to_render: Duration::from_millis(milliseconds),
+            payload_bytes: u32::from(changed) * 1_000_000,
+            changed,
+        }
+    }
+
+    #[test]
+    fn sustained_slow_motion_reduces_cadence_but_never_below_minimum() {
+        let mut controller = CadenceController::new(30);
+        for _ in 0..10 {
+            controller.observe(sample(600, true));
+        }
+        assert_eq!(controller.target_fps(), 3);
+        for _ in 0..10 {
+            controller.observe(sample(2_001, true));
+        }
+        assert_eq!(controller.target_fps(), 2);
+    }
+
+    #[test]
+    fn one_transient_does_not_reduce_and_responsive_delivery_recovers_slowly() {
+        let mut controller = CadenceController::new(30);
+        assert!(!controller.observe(sample(150, true)));
+        assert_eq!(controller.target_fps(), 30);
+        controller.observe(sample(600, true));
+        controller.observe(sample(600, true));
+        assert_eq!(controller.target_fps(), 7);
+        for _ in 0..21 {
+            controller.observe(sample(50, false));
+        }
+        assert_eq!(controller.target_fps(), 8);
+    }
+}

@@ -41,6 +41,7 @@ dependencies = [
 name = "ascry"
 version = "0.1.0"
 dependencies = [
+ "ascry-adaptation",
  "ascry-capture",
  "ascry-core",
  "ascry-input",
@@ -49,6 +50,10 @@ dependencies = [
  "ascry-session",
  "minifb",
 ]
+
+[[package]]
+name = "ascry-adaptation"
+version = "0.1.0"
 
 [[package]]
 name = "ascry-capture"

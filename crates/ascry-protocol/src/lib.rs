@@ -3,7 +3,7 @@
 use std::io::{self, Read, Write};
 
 const MAGIC: [u8; 4] = *b"ASCR";
-const VERSION: u16 = 1;
+const VERSION: u16 = 2;
 const HEADER_LENGTH: usize = 32;
 const REQUEST_LENGTH: usize = 8;
 const INPUT_LENGTH: usize = 16;
@@ -61,6 +61,12 @@ pub enum InputEvent {
     Key { usage: u16, pressed: bool },
     /// Releases every key and pointer button held by this remote session.
     ReleaseAll,
+}
+
+/// Receiver-selected cadence ceiling for the next current frame.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct FrameRequest {
+    pub target_fps: u8,
 }
 
 /// Writes one fixed-size input message.
@@ -152,11 +158,17 @@ pub fn read_input_event(mut reader: impl Read) -> io::Result<InputEvent> {
 /// # Errors
 ///
 /// Returns an I/O error when the request cannot be written.
-pub fn write_frame_request(mut writer: impl Write) -> io::Result<()> {
+pub fn write_frame_request(request: FrameRequest, mut writer: impl Write) -> io::Result<()> {
+    if !(2..=240).contains(&request.target_fps) {
+        return Err(invalid_data(
+            "frame request target must be between 2 and 240 fps",
+        ));
+    }
     let mut bytes = [0_u8; REQUEST_LENGTH];
     bytes[0..4].copy_from_slice(&MAGIC);
     bytes[4..6].copy_from_slice(&VERSION.to_be_bytes());
     bytes[6] = 2; // Frame request.
+    bytes[7] = request.target_fps;
     writer.write_all(&bytes)
 }
 
@@ -165,17 +177,19 @@ pub fn write_frame_request(mut writer: impl Write) -> io::Result<()> {
 /// # Errors
 ///
 /// Returns an I/O error for truncated or unsupported input.
-pub fn read_frame_request(mut reader: impl Read) -> io::Result<()> {
+pub fn read_frame_request(mut reader: impl Read) -> io::Result<FrameRequest> {
     let mut bytes = [0_u8; REQUEST_LENGTH];
     reader.read_exact(&mut bytes)?;
     if bytes[0..4] != MAGIC
         || u16::from_be_bytes([bytes[4], bytes[5]]) != VERSION
         || bytes[6] != 2
-        || bytes[7] != 0
+        || !(2..=240).contains(&bytes[7])
     {
         return Err(invalid_data("invalid Ascry frame request"));
     }
-    Ok(())
+    Ok(FrameRequest {
+        target_fps: bytes[7],
+    })
 }
 
 /// Payload representation used for a video frame.
@@ -271,16 +285,20 @@ fn invalid_data(message: &'static str) -> io::Error {
 #[cfg(test)]
 mod tests {
     use super::{
-        Codec, FrameHeader, InputEvent, MAX_PAYLOAD_LENGTH, MessageType, PointerButton,
-        message_type, read_frame_request, read_input_event, write_frame_request, write_input_event,
+        Codec, FrameHeader, FrameRequest, InputEvent, MAX_PAYLOAD_LENGTH, MessageType,
+        PointerButton, message_type, read_frame_request, read_input_event, write_frame_request,
+        write_input_event,
     };
 
     #[test]
     fn frame_request_round_trips() {
         let mut wire = Vec::new();
-        write_frame_request(&mut wire).unwrap();
+        write_frame_request(FrameRequest { target_fps: 24 }, &mut wire).unwrap();
         assert_eq!(message_type(&wire).unwrap(), MessageType::FrameRequest);
-        read_frame_request(wire.as_slice()).unwrap();
+        assert_eq!(
+            read_frame_request(wire.as_slice()).unwrap(),
+            FrameRequest { target_fps: 24 }
+        );
     }
 
     #[test]

@@ -5,6 +5,8 @@ use std::net::TcpListener;
 use std::net::TcpStream;
 use std::time::{Duration, Instant};
 
+#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
+use ascry_adaptation::{CadenceController, DeliverySample};
 use ascry_media::{AdaptiveQoiEncoder, RawFrame, VideoEncoder as _};
 #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
 use ascry_media::{DecodedUpdate, QoiDecoder, VideoDecoder as _};
@@ -12,7 +14,9 @@ use ascry_protocol::{
     FrameHeader, MessageType, message_type, read_frame_request, read_input_event,
 };
 #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
-use ascry_protocol::{InputEvent, PointerButton, write_frame_request, write_input_event};
+use ascry_protocol::{
+    FrameRequest, InputEvent, PointerButton, write_frame_request, write_input_event,
+};
 use ascry_session::{SecureChannel, StaticIdentity};
 
 pub struct AuthorizedPeer<'a> {
@@ -70,20 +74,22 @@ fn serve_client(
     println!("authorized viewer '{authorized_name}' connected from {peer}");
     let mut input = ascry_input::open_physical_console(display)?;
 
-    let frame_interval = Duration::from_secs_f64(1.0 / f64::from(target_fps));
+    let host_frame_interval = Duration::from_secs_f64(1.0 / f64::from(target_fps));
     let mut sequence = 0_u64;
     let mut previous_frame_started: Option<Instant> = None;
     let mut encoder = AdaptiveQoiEncoder::default();
     loop {
         let request = channel.receive()?;
-        match message_type(&request)? {
+        let frame_request = match message_type(&request)? {
             MessageType::Input => {
                 input.apply(read_input_event(request.as_slice())?)?;
                 continue;
             }
             MessageType::FrameRequest => read_frame_request(request.as_slice())?,
             MessageType::Frame => return Err("viewer sent a frame response to the host".into()),
-        }
+        };
+        let requested_interval = Duration::from_secs_f64(1.0 / f64::from(frame_request.target_fps));
+        let frame_interval = host_frame_interval.max(requested_interval);
         if let Some(previous) = previous_frame_started {
             if let Some(remaining) = frame_interval.checked_sub(previous.elapsed()) {
                 std::thread::sleep(remaining);
@@ -141,7 +147,7 @@ pub fn view(
     let mut channel = SecureChannel::connect(stream, identity)?;
     channel.require_remote(expected_host)?;
     let mut frame_request = Vec::new();
-    write_frame_request(&mut frame_request)?;
+    let mut cadence = CadenceController::new(60);
     let mut window: Option<Window> = None;
     let mut display_pixels = Vec::new();
     let mut interval_started = Instant::now();
@@ -155,6 +161,13 @@ pub fn view(
     let mut decoder = QoiDecoder;
 
     loop {
+        frame_request.clear();
+        write_frame_request(
+            FrameRequest {
+                target_fps: cadence.target_fps(),
+            },
+            &mut frame_request,
+        )?;
         let requested_at = Instant::now();
         channel.send(&frame_request)?;
         let response = channel.receive()?;
@@ -165,7 +178,8 @@ pub fn view(
         }
         let payload = response;
         let update = decoder.decode(header.codec, header.width, header.height, payload)?;
-        if !matches!(update, DecodedUpdate::Unchanged) {
+        let changed = !matches!(&update, DecodedUpdate::Unchanged);
+        if changed {
             interval_updates += 1;
         }
 
@@ -216,6 +230,15 @@ pub fn view(
         }
         was_active = is_active;
 
+        let request_to_render = requested_at.elapsed();
+        if cadence.observe(DeliverySample {
+            request_to_render,
+            payload_bytes: header.payload_length,
+            changed,
+        }) {
+            println!("adapted_target_fps={}", cadence.target_fps());
+        }
+
         interval_frames += 1;
         interval_megabits += f64::from(header.payload_length + 32) * 8.0 / 1_000_000.0;
         let interval = interval_started.elapsed();
@@ -224,10 +247,11 @@ pub fn view(
             let updates_per_second = f64::from(interval_updates) / interval.as_secs_f64();
             let megabits = interval_megabits / interval.as_secs_f64();
             println!(
-                "poll_fps={fps:.1} update_fps={updates_per_second:.1} bandwidth_mbps={megabits:.2} capture_ms={:.1} encode_ms={:.1} request_to_render_ms={:.1}",
+                "poll_fps={fps:.1} update_fps={updates_per_second:.1} target_fps={} bandwidth_mbps={megabits:.2} capture_ms={:.1} encode_ms={:.1} request_to_render_ms={:.1}",
+                cadence.target_fps(),
                 f64::from(header.capture_micros) / 1_000.0,
                 f64::from(header.encode_micros) / 1_000.0,
-                requested_at.elapsed().as_secs_f64() * 1_000.0,
+                request_to_render.as_secs_f64() * 1_000.0,
             );
             interval_started = Instant::now();
             interval_frames = 0;

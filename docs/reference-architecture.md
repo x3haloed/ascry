@@ -54,9 +54,12 @@ Moonlight tracks recent and peak bandwidth in time buckets. RustDesk's
 activity, and encoder support. Both avoid treating one fixed bitrate as
 universally correct.
 
-Ascry's receiver-driven requests already provide hard backpressure. Future
-adaptation should add recent RTT/throughput and content activity, controlling
-frame cadence and codec quality independently.
+Ascry's receiver-driven requests provide hard backpressure. The
+`ascry-adaptation` crate now turns observed request-to-render time, changed
+content, and payload presence into a bounded cadence ceiling carried by the
+versioned protocol; it depends on neither transport nor codecs. Codec quality
+and bitrate remain a separate future control dimension so a hardware video
+implementation can replace QOI without replacing link policy.
 
 ### Input safety
 

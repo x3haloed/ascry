@@ -102,7 +102,9 @@ the viewer releases all remotely held keys and buttons.
 
 The prototype adapts ordinary desktop updates by sending a QOI-encoded changed
 region when it is smaller than a complete frame, an unchanged marker for a
-static desktop, and a complete frame when broad changes make that cheaper.
+static desktop, and a complete frame when broad changes make that cheaper. A
+transport-independent receiver policy also lowers its requested cadence after
+sustained slow changed frames and recovers gradually after responsive delivery.
 
 The Linux viewer was exercised in the real Debian X11 graphical session on
 2026-08-13. Linux and macOS host/client roles are live-verified. A native

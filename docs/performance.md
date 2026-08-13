@@ -102,6 +102,23 @@ interval. This establishes compatibility evidence, not acceptable high-end
 performance; ScreenCaptureKit, native dirty-region metadata, and hardware video
 remain the intended macOS fast path.
 
+### Receiver-controlled cadence follow-up
+
+A transport-independent receiver policy now sends its current cadence ceiling
+in each receiver-paced frame request. The host applies the lower of that value
+and its configured maximum. Sustained slow changed frames halve the ceiling;
+one transient does not. Responsive samples recover one frame per second of
+ceiling after roughly three seconds at the current target, bounded to 2–60 fps.
+
+On the real macOS-host/Linux-viewer path, the controller observed approximately
+190–212 ms request-to-render and automatically transitioned from 60 to 30, 15,
+then 7 requested fps. Delivery stabilized around 4.7–5.2 fps—the compatibility
+capture path's actual capacity—at mostly 0.16–0.47 Mbit/s after the initial
+26.01 Mbit/s keyframe interval. Sustained responsive samples then cautiously
+raised the ceiling to 8 without oscillating back to the maximum. This controls
+work and bandwidth under constrained delivery; codec quality/bitrate adaptation
+remains future inter-frame video work.
+
 ## 2026-08-13: Windows host to macOS viewer
 
 The Windows x64 application was built natively with the MSVC toolchain on the

@@ -1,6 +1,7 @@
 [workspace]
 members = [
     "apps/ascry",
+    "crates/ascry-adaptation",
     "crates/ascry-capture",
     "crates/ascry-core",
     "crates/ascry-input",
