@@ -1,4 +1,34 @@
 use std::error::Error;
+use std::fmt;
+
+pub struct CaptureConversionReport {
+    pub backend: &'static str,
+    pub width: u16,
+    pub height: u16,
+    pub frames: u16,
+    pub changed_frames: u16,
+    pub elapsed: std::time::Duration,
+}
+
+impl fmt::Display for CaptureConversionReport {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        writeln!(formatter, "capture_backend: {}", self.backend)?;
+        writeln!(formatter, "conversion: d3d11-bgra-to-nv12-video-processor")?;
+        writeln!(formatter, "dimensions: {}x{}", self.width, self.height)?;
+        writeln!(formatter, "frames: {}", self.frames)?;
+        writeln!(formatter, "changed_frames: {}", self.changed_frames)?;
+        writeln!(
+            formatter,
+            "pipeline_fps: {:.2}",
+            f64::from(self.frames) / self.elapsed.as_secs_f64()
+        )?;
+        write!(
+            formatter,
+            "elapsed_ms: {:.2}",
+            self.elapsed.as_secs_f64() * 1_000.0
+        )
+    }
+}
 
 #[cfg_attr(
     target_os = "windows",
@@ -128,6 +158,25 @@ pub fn benchmark_h264(
     reason = "Windows implementation is one cohesive diagnostic boundary"
 )]
 pub fn benchmark_capture_conversion(frame_count: u16) -> Result<(), Box<dyn Error>> {
+    let report = capture_conversion_report(frame_count)?;
+    println!("{report}");
+    Ok(())
+}
+
+#[cfg_attr(
+    target_os = "windows",
+    allow(
+        unsafe_code,
+        reason = "audited D3D11 video-processor diagnostic boundary"
+    )
+)]
+#[allow(
+    clippy::too_many_lines,
+    reason = "Windows implementation is one cohesive diagnostic boundary"
+)]
+pub fn capture_conversion_report(
+    frame_count: u16,
+) -> Result<CaptureConversionReport, Box<dyn Error>> {
     #[cfg(not(target_os = "windows"))]
     return {
         let _ = frame_count;
@@ -255,17 +304,14 @@ pub fn benchmark_capture_conversion(frame_count: u16) -> Result<(), Box<dyn Erro
             )?;
         }
         let elapsed = started.elapsed();
-        println!("capture_backend: {}", capture.backend_name());
-        println!("conversion: d3d11-bgra-to-nv12-video-processor");
-        println!("dimensions: {}x{}", output_desc.Width, output_desc.Height);
-        println!("frames: {frame_count}");
-        println!("changed_frames: {changed}");
-        println!(
-            "pipeline_fps: {:.2}",
-            f64::from(frame_count) / elapsed.as_secs_f64()
-        );
-        println!("elapsed_ms: {:.2}", elapsed.as_secs_f64() * 1_000.0);
-        Ok(())
+        Ok(CaptureConversionReport {
+            backend: capture.backend_name(),
+            width: first.width,
+            height: first.height,
+            frames: frame_count,
+            changed_frames: changed,
+            elapsed,
+        })
     }
 }
 

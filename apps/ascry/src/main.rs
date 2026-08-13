@@ -348,6 +348,18 @@ fn main() {
                 exit_with_usage("serve-config requires CONFIG_PATH");
             };
             let result = host_config::load(Path::new(&config_path)).and_then(|config| {
+                if let Some(frames) = config.startup_capture_conversion_frames {
+                    let report = hardware::capture_conversion_report(frames)?;
+                    println!("startup capture conversion diagnostic\n{report}");
+                    if let Some(log_path) = &config.log_path {
+                        let mut log = std::fs::OpenOptions::new()
+                            .create(true)
+                            .append(true)
+                            .open(log_path)?;
+                        writeln!(log, "startup capture conversion diagnostic\n{report}")?;
+                        log.flush()?;
+                    }
+                }
                 let identity = identity::load(&config.identity_path)?;
                 let authorized_clients: Vec<_> = config
                     .authorized_clients

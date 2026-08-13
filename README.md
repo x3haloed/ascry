@@ -303,6 +303,13 @@ H.264 reference path. The authenticated client advertises both and rejects any
 selection outside its offer. H.264 substantially reduces full-motion bandwidth,
 but its software encoder is not the final high-frame-rate hardware path.
 
+Windows GPU diagnostics must execute in the logged-in graphical session, not
+through an SSH service session. Temporarily add
+`startup_capture_conversion_frames = 120` to `host.conf` and restart the
+installed host to benchmark Desktop Duplication through GPU BGRA-to-NV12
+conversion. The result is appended to `host.log`; remove the setting after the
+measurement. Values are restricted to 1–10000 frames.
+
 The service stays available across sequential viewer sessions and restarts if
 the host process fails. Current Linux, macOS, and Windows services control the
 logged-in physical-console session; after a reboot, that graphical session

@@ -14,6 +14,7 @@ pub struct HostConfig {
     pub target_fps: u32,
     pub display: Option<String>,
     pub media_mode: MediaMode,
+    pub startup_capture_conversion_frames: Option<u16>,
 }
 
 pub struct AuthorizedClient {
@@ -197,6 +198,7 @@ fn parse(contents: &str, base: &Path) -> Result<HostConfig, Box<dyn Error>> {
     let mut target_fps = 30;
     let mut display = None;
     let mut media_mode = MediaMode::AdaptiveQoi;
+    let mut startup_capture_conversion_frames = None;
     for (index, raw_line) in contents.lines().enumerate() {
         let line = raw_line.strip_prefix('\u{feff}').unwrap_or(raw_line).trim();
         if line.is_empty() || line.starts_with('#') {
@@ -259,6 +261,15 @@ fn parse(contents: &str, base: &Path) -> Result<HostConfig, Box<dyn Error>> {
                     _ => return Err("host media must be adaptive-qoi or h264".into()),
                 };
             }
+            "startup_capture_conversion_frames" => {
+                let frames: u16 = value.parse()?;
+                if frames == 0 || frames > 10_000 {
+                    return Err(
+                        "startup_capture_conversion_frames must be between 1 and 10000".into(),
+                    );
+                }
+                startup_capture_conversion_frames = Some(frames);
+            }
             _ => return Err(format!("unknown host config key '{key}'").into()),
         }
     }
@@ -276,6 +287,7 @@ fn parse(contents: &str, base: &Path) -> Result<HostConfig, Box<dyn Error>> {
         target_fps,
         display,
         media_mode,
+        startup_capture_conversion_frames,
     })
 }
 
@@ -291,7 +303,7 @@ mod tests {
         let key = "11".repeat(32);
         let config = parse(
             &format!(
-                "identity = host.key\nlog = logs/host.log\nauthorized_client = macbook {key}\nauthorized_client = travel-laptop {}\nbind = 0.0.0.0:4949\ntarget_fps = 60\ndisplay = :0\nmedia = h264\n",
+                "identity = host.key\nlog = logs/host.log\nauthorized_client = macbook {key}\nauthorized_client = travel-laptop {}\nbind = 0.0.0.0:4949\ntarget_fps = 60\ndisplay = :0\nmedia = h264\nstartup_capture_conversion_frames = 120\n",
                 "22".repeat(32),
             ),
             Path::new("/etc/ascry"),
@@ -308,6 +320,7 @@ mod tests {
         assert_eq!(config.authorized_clients.len(), 2);
         assert_eq!(config.authorized_clients[0].name, "macbook");
         assert_eq!(config.media_mode, ascry_protocol::MediaMode::H264);
+        assert_eq!(config.startup_capture_conversion_frames, Some(120));
     }
 
     #[test]

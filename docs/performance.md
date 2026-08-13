@@ -47,6 +47,17 @@ delivered 25.58 fps with capture p50/p95 of 1.89/6.63 ms and request-to-receive
 p50/p95 of 33.54/45.79 ms. This verifies the native-frame ownership refactor did
 not regress the existing session before GPU color conversion is enabled.
 
+With the handheld still on AC power and free of thermal throttling, the
+interactive installed host then passed 120 live 1920×1080 Desktop Duplication
+textures through the D3D11 video processor from BGRA to NV12 in 55.53 ms, or
+2160.86 conversions/s. Three acquisitions contained fresh desktop content; the
+remaining requests intentionally exercised the retained latest surface. The
+conversion output is a default-usage NV12 texture carrying both render-target
+and video-encoder bind flags, so the measured path requires neither CPU mapping
+nor a second graphics device. This removes color conversion as a plausible
+60 fps bottleneck; live Media Foundation integration remains necessary before
+the result represents an end-to-end stream.
+
 ## 2026-08-13: deterministic full-motion compatibility-codec baseline
 
 `benchmark-media` generates a deterministic frame whose entire 24-bit RGB
