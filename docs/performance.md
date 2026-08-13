@@ -40,6 +40,13 @@ not a quality or rate-control benchmark. It proves surface ingestion and encoder
 throughput with over eight times the 60 fps budget. Desktop Duplication still
 requires GPU BGRA-to-NV12 conversion before this path can carry live sessions.
 
+Desktop Duplication was then changed to retain a GPU-native frame on the same
+D3D11 device while preserving its staged RGB compatibility output. After an
+atomic interactive-host upgrade, a 30-frame authenticated macOS client session
+delivered 25.58 fps with capture p50/p95 of 1.89/6.63 ms and request-to-receive
+p50/p95 of 33.54/45.79 ms. This verifies the native-frame ownership refactor did
+not regress the existing session before GPU color conversion is enabled.
+
 ## 2026-08-13: deterministic full-motion compatibility-codec baseline
 
 `benchmark-media` generates a deterministic frame whose entire 24-bit RGB
