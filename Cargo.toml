@@ -1,5 +1,10 @@
 [workspace]
-members = ["apps/ascry", "crates/ascry-capture", "crates/ascry-core"]
+members = [
+    "apps/ascry",
+    "crates/ascry-capture",
+    "crates/ascry-core",
+    "crates/ascry-protocol",
+]
 resolver = "2"
 
 [workspace.package]

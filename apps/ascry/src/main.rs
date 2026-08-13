@@ -5,6 +5,8 @@ use std::io::{BufWriter, Write as _};
 use std::path::Path;
 use std::time::Instant;
 
+mod stream;
+
 fn main() {
     let mut arguments = std::env::args_os();
     let _executable = arguments.next();
@@ -24,6 +26,32 @@ fn main() {
                 .unwrap_or(120);
             if let Err(error) = benchmark_capture(frame_count) {
                 eprintln!("capture benchmark failed: {error}");
+                std::process::exit(1);
+            }
+            return;
+        }
+        Some(command) if command == std::ffi::OsStr::new("serve") => {
+            let bind_address = arguments
+                .next()
+                .and_then(|value| value.into_string().ok())
+                .unwrap_or_else(|| "127.0.0.1:4949".into());
+            let target_fps = arguments
+                .next()
+                .and_then(|value| value.to_str()?.parse().ok())
+                .unwrap_or(30);
+            if let Err(error) = stream::serve(&bind_address, target_fps) {
+                eprintln!("host failed: {error}");
+                std::process::exit(1);
+            }
+            return;
+        }
+        Some(command) if command == std::ffi::OsStr::new("view") => {
+            let address = arguments
+                .next()
+                .and_then(|value| value.into_string().ok())
+                .unwrap_or_else(|| "127.0.0.1:4949".into());
+            if let Err(error) = stream::view(&address) {
+                eprintln!("viewer failed: {error}");
                 std::process::exit(1);
             }
             return;

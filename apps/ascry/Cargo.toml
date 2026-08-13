@@ -9,6 +9,11 @@ rust-version.workspace = true
 [dependencies]
 ascry-capture = { path = "../../crates/ascry-capture" }
 ascry-core = { path = "../../crates/ascry-core" }
+ascry-protocol = { path = "../../crates/ascry-protocol" }
+qoi = "0.4.1"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+minifb = { version = "0.28.0", default-features = false }
 
 [lints]
 workspace = true
