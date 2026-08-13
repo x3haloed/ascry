@@ -76,6 +76,9 @@ installation and prints the activation command.
 Durable configurations created by `host-init` append lifecycle and session
 errors to `host.log` beside the configuration. This makes unattended failures
 inspectable over SSH even when a platform service owns the interactive console.
+Authenticated viewers send `ReleaseAll` followed by an explicit disconnect
+message when closed, so intentional exits are recorded as `disconnected` while
+process crashes, link loss, and legacy EOFs remain visible as session errors.
 
 On an X11 Linux host:
 

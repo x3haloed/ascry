@@ -15,6 +15,7 @@ pub enum MessageType {
     Frame,
     FrameRequest,
     Input,
+    Disconnect,
 }
 
 /// Identifies a complete application message without consuming it.
@@ -33,8 +34,39 @@ pub fn message_type(message: &[u8]) -> io::Result<MessageType> {
         1 => Ok(MessageType::Frame),
         2 => Ok(MessageType::FrameRequest),
         3 => Ok(MessageType::Input),
+        4 => Ok(MessageType::Disconnect),
         _ => Err(invalid_data("unsupported Ascry message type")),
     }
+}
+
+/// Writes an authenticated request to end the application session cleanly.
+///
+/// # Errors
+///
+/// Returns an I/O error when the destination cannot accept the message.
+pub fn write_disconnect(mut writer: impl Write) -> io::Result<()> {
+    let mut bytes = [0_u8; REQUEST_LENGTH];
+    bytes[..4].copy_from_slice(&MAGIC);
+    bytes[4..6].copy_from_slice(&VERSION.to_be_bytes());
+    bytes[6] = 4;
+    writer.write_all(&bytes)
+}
+
+/// Validates an authenticated clean-disconnect message.
+///
+/// # Errors
+///
+/// Returns an error for truncated, extended, or malformed messages.
+pub fn read_disconnect(message: &[u8]) -> io::Result<()> {
+    if message.len() != REQUEST_LENGTH
+        || message[..4] != MAGIC
+        || u16::from_be_bytes([message[4], message[5]]) != VERSION
+        || message[6] != 4
+        || message[7] != 0
+    {
+        return Err(invalid_data("invalid Ascry disconnect message"));
+    }
+    Ok(())
 }
 
 /// Pointer buttons with stable cross-platform wire values.
@@ -286,8 +318,8 @@ fn invalid_data(message: &'static str) -> io::Error {
 mod tests {
     use super::{
         Codec, FrameHeader, FrameRequest, InputEvent, MAX_PAYLOAD_LENGTH, MessageType,
-        PointerButton, message_type, read_frame_request, read_input_event, write_frame_request,
-        write_input_event,
+        PointerButton, message_type, read_disconnect, read_frame_request, read_input_event,
+        write_disconnect, write_frame_request, write_input_event,
     };
 
     #[test]
@@ -299,6 +331,16 @@ mod tests {
             read_frame_request(wire.as_slice()).unwrap(),
             FrameRequest { target_fps: 24 }
         );
+    }
+
+    #[test]
+    fn disconnect_is_exact_and_distinct() {
+        let mut wire = Vec::new();
+        write_disconnect(&mut wire).unwrap();
+        assert_eq!(message_type(&wire).unwrap(), MessageType::Disconnect);
+        read_disconnect(&wire).unwrap();
+        wire.push(0);
+        assert!(read_disconnect(&wire).is_err());
     }
 
     #[test]

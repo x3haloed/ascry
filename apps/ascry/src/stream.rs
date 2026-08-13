@@ -12,11 +12,12 @@ use ascry_media::{AdaptiveQoiEncoder, RawFrame, VideoEncoder as _};
 #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
 use ascry_media::{DecodedUpdate, QoiDecoder, VideoDecoder as _};
 use ascry_protocol::{
-    FrameHeader, MessageType, message_type, read_frame_request, read_input_event,
+    FrameHeader, MessageType, message_type, read_disconnect, read_frame_request, read_input_event,
 };
 #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
 use ascry_protocol::{
-    FrameRequest, InputEvent, PointerButton, write_frame_request, write_input_event,
+    FrameRequest, InputEvent, PointerButton, write_disconnect, write_frame_request,
+    write_input_event,
 };
 use ascry_session::{SecureChannel, StaticIdentity};
 
@@ -122,6 +123,11 @@ fn serve_client(
             }
             MessageType::FrameRequest => read_frame_request(request.as_slice())?,
             MessageType::Frame => return Err("viewer sent a frame response to the host".into()),
+            MessageType::Disconnect => {
+                read_disconnect(&request)?;
+                input.release_all()?;
+                return Ok(());
+            }
         };
         let requested_interval = Duration::from_secs_f64(1.0 / f64::from(frame_request.target_fps));
         let frame_interval = host_frame_interval.max(requested_interval);
@@ -225,6 +231,7 @@ pub fn probe_pointer(
     message.clear();
     write_input_event(InputEvent::ReleaseAll, &mut message)?;
     channel.send(&message)?;
+    send_disconnect(&mut channel)?;
     println!("authenticated pointer probe sent x={x} y={y} to {address}");
     Ok(())
 }
@@ -256,6 +263,7 @@ pub fn probe_key(
     message.clear();
     write_input_event(InputEvent::ReleaseAll, &mut message)?;
     channel.send(&message)?;
+    send_disconnect(&mut channel)?;
     println!("authenticated key probe sent usage={usage} to {address}");
     Ok(())
 }
@@ -340,6 +348,7 @@ pub fn view(
         let active_window = window.as_mut().expect("window was created above");
         if !active_window.is_open() {
             send_input(&mut channel, InputEvent::ReleaseAll)?;
+            send_disconnect(&mut channel)?;
             return Ok(());
         }
         active_window.update_with_buffer(
@@ -543,6 +552,14 @@ fn send_input(
 ) -> Result<(), Box<dyn Error>> {
     let mut message = Vec::new();
     write_input_event(event, &mut message)?;
+    channel.send(&message)?;
+    Ok(())
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
+fn send_disconnect(channel: &mut SecureChannel<TcpStream>) -> Result<(), Box<dyn Error>> {
+    let mut message = Vec::new();
+    write_disconnect(&mut message)?;
     channel.send(&message)?;
     Ok(())
 }

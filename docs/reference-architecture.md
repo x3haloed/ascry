@@ -71,6 +71,12 @@ Ascry must make input a separate bidirectional protocol capability. A client
 disconnect, focus loss, or revoked authorization must release every remotely
 held key and button at the host.
 
+The protocol now makes intentional session termination explicit. A viewer sends
+`ReleaseAll` and then a fixed-size authenticated disconnect message; the host
+releases once more and returns a clean session result. Transport EOF remains an
+error signal, preserving the ability to diagnose crashes and link failures
+without coupling that policy to the Noise channel implementation.
+
 ### Platform specialization
 
 Both projects isolate native capture, hardware decode, and input injection.

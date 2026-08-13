@@ -152,3 +152,17 @@ the scheduled host is stopped, the updater attempts to start the unchanged old
 host before returning the error. Successful host updates restart the existing
 least-privilege service definition; they do not alter authorization, identity,
 task principals, or network configuration.
+
+## Session termination
+
+Intentional viewer shutdown is an authenticated protocol message, not inferred
+from TCP EOF. Before sending it, the viewer sends `ReleaseAll`; the host also
+calls its input backend's release operation while handling the disconnect, so
+both sides independently protect against held keys and buttons. The disconnect
+encoding is fixed at eight bytes and rejects trailing or malformed data.
+
+This distinction keeps durable diagnostics meaningful. In live Windows testing,
+a current pointer probe was logged as `disconnected`; an otherwise identical
+authorized legacy probe that ended at EOF was still logged as `session I/O
+failed`. Abrupt termination therefore remains observable rather than being
+misclassified as a normal user exit.
