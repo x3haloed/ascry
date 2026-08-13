@@ -43,6 +43,7 @@ raw_megabits_per_second: 985.69
 | Repeated whole-frame QOI before suppression | 13–30 fps | Same as poll | 24–55 Mbit/s | Typically 35–112 ms, with larger stalls |
 | Static desktop with suppression | 25–30 fps | 0 fps | ~0.01 Mbit/s | Typically 28–44 ms |
 | Two-second X11 message appearing/disappearing | 14–23 fps | 1–3 fps | 1.8–5.4 Mbit/s | Typically 52–128 ms |
+| Changed-region QOI, X11 message and pointer activity | 27–30 fps | 5–13 fps while changing | 0.10–0.28 Mbit/s | Typically 32–37 ms |
 
 Representative process samples during the suppressed stream:
 
@@ -72,3 +73,17 @@ the 32-core machine as a whole.
 After adding pinned mutual X25519 identities and Noise XX transport encryption,
 the static stream remained at approximately 28–30 polls/s, 0.01 Mbit/s, and
 28–40 ms request-to-render. No material regression was visible at this scale.
+
+### Changed-region follow-up
+
+The host now finds the bounding rectangle containing changed pixels and QOI
+encodes both that region and the complete frame. It sends the smaller result,
+so high-change content still falls back to a complete independently decodable
+frame. A zero-length payload remains the unchanged marker.
+
+In a real encrypted session, a three-second centered X11 message plus pointer
+activity produced 0.10–0.28 Mbit/s changing intervals after the initial
+keyframe. Polling remained about 27–30 fps and request-to-render latency was
+typically 32–37 ms. This is a substantial improvement over whole-frame QOI for
+small desktop changes, but it is not a substitute for inter-frame hardware
+video encoding during games or full-screen motion.

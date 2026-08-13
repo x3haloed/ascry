@@ -53,14 +53,12 @@ pub fn serve(
         previous_frame_started = Some(frame_started);
         let frame = ascry_capture::capture_physical_console(None)?;
         let captured_at = Instant::now();
-        let unchanged = previous_frame.as_ref().is_some_and(|previous| {
-            previous.0 == frame.width && previous.1 == frame.height && previous.2 == frame.rgb
-        });
-        let payload = if unchanged {
-            Vec::new()
-        } else {
-            qoi::encode_to_vec(&frame.rgb, u32::from(frame.width), u32::from(frame.height))?
-        };
+        let (codec, payload) = encode_frame_update(
+            previous_frame.as_ref(),
+            frame.width,
+            frame.height,
+            &frame.rgb,
+        )?;
         let encoded_at = Instant::now();
         let header = FrameHeader {
             sequence,
@@ -69,7 +67,7 @@ pub fn serve(
             capture_micros: micros(captured_at.duration_since(frame_started)),
             encode_micros: micros(encoded_at.duration_since(captured_at)),
             payload_length: u32::try_from(payload.len())?,
-            codec: Codec::QoiRgb,
+            codec,
         };
         let mut response = Vec::with_capacity(32 + payload.len());
         header.write_to(&mut response)?;
@@ -127,9 +125,13 @@ pub fn view(
         let payload = response;
         let rgb = if payload.is_empty() {
             None
-        } else {
+        } else if header.codec == Codec::QoiRgb {
             interval_updates += 1;
             Some(qoi::decode_to_vec(payload)?.1)
+        } else {
+            interval_updates += 1;
+            apply_region_update(&mut display_pixels, header.width, header.height, payload)?;
+            None
         };
 
         if window.as_ref().is_none_or(|current| {
@@ -207,6 +209,114 @@ pub fn view(
             interval_megabits = 0.0;
         }
     }
+}
+
+fn encode_frame_update(
+    previous: Option<&(u16, u16, Vec<u8>)>,
+    width: u16,
+    height: u16,
+    rgb: &[u8],
+) -> Result<(Codec, Vec<u8>), Box<dyn Error>> {
+    let full = || qoi::encode_to_vec(rgb, u32::from(width), u32::from(height));
+    let Some((_, _, old)) = previous.filter(|(old_width, old_height, old)| {
+        *old_width == width && *old_height == height && old.len() == rgb.len()
+    }) else {
+        return Ok((Codec::QoiRgb, full()?));
+    };
+    let Some((x, y, region_width, region_height)) = changed_bounds(old, rgb, width, height) else {
+        return Ok((Codec::QoiRgb, Vec::new()));
+    };
+    let mut region_rgb =
+        Vec::with_capacity(usize::from(region_width) * usize::from(region_height) * 3);
+    for row in y..y + region_height {
+        let start = (usize::from(row) * usize::from(width) + usize::from(x)) * 3;
+        let length = usize::from(region_width) * 3;
+        region_rgb.extend_from_slice(&rgb[start..start + length]);
+    }
+    let encoded_region = qoi::encode_to_vec(
+        &region_rgb,
+        u32::from(region_width),
+        u32::from(region_height),
+    )?;
+    let mut region_payload = Vec::with_capacity(8 + encoded_region.len());
+    for value in [x, y, region_width, region_height] {
+        region_payload.extend_from_slice(&value.to_be_bytes());
+    }
+    region_payload.extend_from_slice(&encoded_region);
+    let full_payload = full()?;
+    if region_payload.len() < full_payload.len() {
+        Ok((Codec::QoiRgbRegion, region_payload))
+    } else {
+        Ok((Codec::QoiRgb, full_payload))
+    }
+}
+
+fn changed_bounds(old: &[u8], new: &[u8], width: u16, height: u16) -> Option<(u16, u16, u16, u16)> {
+    let mut minimum_x = width;
+    let mut minimum_y = height;
+    let mut maximum_x = 0;
+    let mut maximum_y = 0;
+    let mut changed = false;
+    for y in 0..height {
+        for x in 0..width {
+            let offset = (usize::from(y) * usize::from(width) + usize::from(x)) * 3;
+            if old[offset..offset + 3] != new[offset..offset + 3] {
+                changed = true;
+                minimum_x = minimum_x.min(x);
+                minimum_y = minimum_y.min(y);
+                maximum_x = maximum_x.max(x);
+                maximum_y = maximum_y.max(y);
+            }
+        }
+    }
+    if changed {
+        Some((
+            minimum_x,
+            minimum_y,
+            maximum_x - minimum_x + 1,
+            maximum_y - minimum_y + 1,
+        ))
+    } else {
+        None
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn apply_region_update(
+    display_pixels: &mut [u32],
+    frame_width: u16,
+    frame_height: u16,
+    payload: &[u8],
+) -> Result<(), Box<dyn Error>> {
+    if payload.len() < 8
+        || display_pixels.len() != usize::from(frame_width) * usize::from(frame_height)
+    {
+        return Err("region update arrived before a compatible full frame".into());
+    }
+    let values = |offset| u16::from_be_bytes([payload[offset], payload[offset + 1]]);
+    let (x, y, width, height) = (values(0), values(2), values(4), values(6));
+    if width == 0
+        || height == 0
+        || x.checked_add(width).is_none_or(|edge| edge > frame_width)
+        || y.checked_add(height).is_none_or(|edge| edge > frame_height)
+    {
+        return Err("region update lies outside the frame".into());
+    }
+    let decoded = qoi::decode_to_vec(&payload[8..])?.1;
+    if decoded.len() != usize::from(width) * usize::from(height) * 3 {
+        return Err("decoded region dimensions do not match its payload".into());
+    }
+    for row in 0..height {
+        for column in 0..width {
+            let source = (usize::from(row) * usize::from(width) + usize::from(column)) * 3;
+            let destination =
+                usize::from(y + row) * usize::from(frame_width) + usize::from(x + column);
+            display_pixels[destination] = u32::from(decoded[source]) << 16
+                | u32::from(decoded[source + 1]) << 8
+                | u32::from(decoded[source + 2]);
+        }
+    }
+    Ok(())
 }
 
 #[cfg(target_os = "macos")]
@@ -456,4 +566,71 @@ pub fn view(
     _expected_host: &[u8; 32],
 ) -> Result<(), Box<dyn Error>> {
     Err("the prototype viewer is currently available on macOS only".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Codec, changed_bounds, encode_frame_update};
+
+    #[test]
+    fn unchanged_pixels_emit_no_payload() {
+        let pixels = vec![7; 4 * 3 * 3];
+        let previous = (4, 3, pixels.clone());
+        let (codec, payload) = encode_frame_update(Some(&previous), 4, 3, &pixels).unwrap();
+        assert_eq!(codec, Codec::QoiRgb);
+        assert!(payload.is_empty());
+    }
+
+    #[test]
+    fn a_small_change_emits_a_region() {
+        let old = vec![0; 64 * 64 * 3];
+        let mut new = old.clone();
+        let offset = (20 * 64 + 10) * 3;
+        new[offset..offset + 3].copy_from_slice(&[255, 1, 2]);
+        let previous = (64, 64, old);
+        let (codec, payload) = encode_frame_update(Some(&previous), 64, 64, &new).unwrap();
+        assert_eq!(codec, Codec::QoiRgbRegion);
+        assert_eq!(&payload[..8], &[0, 10, 0, 20, 0, 1, 0, 1]);
+    }
+
+    #[test]
+    fn a_whole_frame_change_emits_a_full_frame() {
+        let old = vec![0; 64 * 64 * 3];
+        let new = vec![255; 64 * 64 * 3];
+        let previous = (64, 64, old);
+        let (codec, payload) = encode_frame_update(Some(&previous), 64, 64, &new).unwrap();
+        assert_eq!(codec, Codec::QoiRgb);
+        assert!(!payload.is_empty());
+    }
+
+    #[test]
+    fn changed_bounds_enclose_all_changed_pixels() {
+        let old = vec![0; 5 * 4 * 3];
+        let mut new = old.clone();
+        new[(5 + 3) * 3] = 1;
+        new[(3 * 5 + 1) * 3 + 2] = 1;
+        assert_eq!(changed_bounds(&old, &new, 5, 4), Some((1, 1, 3, 3)));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn region_update_reconstructs_the_new_frame() {
+        let old = vec![0; 64 * 64 * 3];
+        let mut new = old.clone();
+        let offset = (20 * 64 + 10) * 3;
+        new[offset..offset + 3].copy_from_slice(&[255, 1, 2]);
+        let previous = (64, 64, old);
+        let (_, payload) = encode_frame_update(Some(&previous), 64, 64, &new).unwrap();
+        let mut display = vec![0; 64 * 64];
+        super::apply_region_update(&mut display, 64, 64, &payload).unwrap();
+        assert_eq!(display[20 * 64 + 10], 0x00ff_0102);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn region_update_rejects_out_of_bounds_metadata() {
+        let payload = [0, 63, 0, 63, 0, 2, 0, 2];
+        let mut display = vec![0; 64 * 64];
+        assert!(super::apply_region_update(&mut display, 64, 64, &payload).is_err());
+    }
 }

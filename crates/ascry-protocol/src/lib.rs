@@ -183,9 +183,11 @@ pub fn read_frame_request(mut reader: impl Read) -> io::Result<()> {
 #[repr(u8)]
 pub enum Codec {
     QoiRgb = 1,
+    /// QOI RGB pixels for one rectangular region, prefixed by x/y/width/height.
+    QoiRgbRegion = 2,
 }
 
-/// Metadata preceding each independently decodable frame.
+/// Metadata preceding each full-frame or changed-region update.
 ///
 /// A zero `payload_length` means the captured pixels are identical to the
 /// preceding frame. The receiver keeps displaying its current pixels.
@@ -240,6 +242,7 @@ impl FrameHeader {
         }
         let codec = match bytes[7] {
             1 => Codec::QoiRgb,
+            2 => Codec::QoiRgbRegion,
             _ => return Err(invalid_data("unsupported Ascry frame codec")),
         };
         let payload_length = u32::from_be_bytes([bytes[28], bytes[29], bytes[30], bytes[31]]);

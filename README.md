@@ -77,3 +77,7 @@ While the macOS viewer is focused, its pointer, buttons, wheel, and common
 keyboard keys control the authorized Linux X11 console. Escape is sent to the
 remote computer; close the viewer window to disconnect. Moving focus away from
 the viewer releases all remotely held keys and buttons.
+
+The prototype adapts ordinary desktop updates by sending a QOI-encoded changed
+region when it is smaller than a complete frame, an unchanged marker for a
+static desktop, and a complete frame when broad changes make that cheaper.
