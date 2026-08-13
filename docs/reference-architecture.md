@@ -31,6 +31,16 @@ only schedules capture and presents explicit full/region updates. Native
 hardware codecs can therefore replace media representation without taking a
 dependency on the Noise session or minifb viewer.
 
+Every authenticated protocol-v3 session now begins with a receiver media offer
+and a host selection. The offer bounds resolution and cadence and independently
+advertises adaptive QOI, H.264, HEVC, and AV1 families. The host must select
+inside those bounds before it may accept frame or input traffic; invalid mode
+bits, limits, repeated negotiation, and reserved fields are rejected. Only
+adaptive QOI is implemented and advertised today. The other stable family IDs
+make hardware codec integration an explicit negotiated addition rather than a
+flag inferred from platform or an incompatible replacement of the desktop
+fallback.
+
 ### Windows compatibility path
 
 The first Windows host backend uses the documented GDI desktop-capture path:

@@ -3,10 +3,11 @@
 use std::io::{self, Read, Write};
 
 const MAGIC: [u8; 4] = *b"ASCR";
-const VERSION: u16 = 2;
+const VERSION: u16 = 3;
 const HEADER_LENGTH: usize = 32;
 const REQUEST_LENGTH: usize = 8;
 const INPUT_LENGTH: usize = 16;
+const MEDIA_NEGOTIATION_LENGTH: usize = 16;
 pub const MAX_PAYLOAD_LENGTH: u32 = 64 * 1024 * 1024;
 
 /// Top-level application message type.
@@ -16,6 +17,8 @@ pub enum MessageType {
     FrameRequest,
     Input,
     Disconnect,
+    MediaOffer,
+    MediaSelection,
 }
 
 /// Identifies a complete application message without consuming it.
@@ -35,8 +38,171 @@ pub fn message_type(message: &[u8]) -> io::Result<MessageType> {
         2 => Ok(MessageType::FrameRequest),
         3 => Ok(MessageType::Input),
         4 => Ok(MessageType::Disconnect),
+        5 => Ok(MessageType::MediaOffer),
+        6 => Ok(MessageType::MediaSelection),
         _ => Err(invalid_data("unsupported Ascry message type")),
     }
+}
+
+/// A negotiated media family. The compatibility family may emit full-frame or
+/// changed-region QOI updates; video families use inter-frame bitstreams.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(u8)]
+pub enum MediaMode {
+    AdaptiveQoi = 1,
+    H264 = 2,
+    Hevc = 3,
+    Av1 = 4,
+}
+
+impl MediaMode {
+    #[must_use]
+    pub const fn flag(self) -> u32 {
+        1 << (self as u8 - 1)
+    }
+}
+
+/// Receiver limits and media families offered for one authenticated session.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct MediaOffer {
+    pub modes: u32,
+    pub maximum_width: u16,
+    pub maximum_height: u16,
+    pub maximum_fps: u8,
+}
+
+impl MediaOffer {
+    #[must_use]
+    pub fn supports(self, mode: MediaMode) -> bool {
+        self.modes & mode.flag() != 0
+    }
+}
+
+/// Host selection constrained by the receiver's authenticated offer.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct MediaSelection {
+    pub mode: MediaMode,
+    pub maximum_width: u16,
+    pub maximum_height: u16,
+    pub maximum_fps: u8,
+}
+
+/// Writes receiver media capabilities.
+///
+/// # Errors
+///
+/// Returns an error for invalid limits, unsupported mode bits, or failed I/O.
+pub fn write_media_offer(offer: MediaOffer, mut writer: impl Write) -> io::Result<()> {
+    validate_media_limits(offer.maximum_width, offer.maximum_height, offer.maximum_fps)?;
+    if offer.modes == 0 || offer.modes & !0x0f != 0 {
+        return Err(invalid_data("media offer contains unsupported modes"));
+    }
+    let mut bytes = [0_u8; MEDIA_NEGOTIATION_LENGTH];
+    write_prefix(&mut bytes, 5);
+    bytes[7] = offer.maximum_fps;
+    bytes[8..10].copy_from_slice(&offer.maximum_width.to_be_bytes());
+    bytes[10..12].copy_from_slice(&offer.maximum_height.to_be_bytes());
+    bytes[12..16].copy_from_slice(&offer.modes.to_be_bytes());
+    writer.write_all(&bytes)
+}
+
+/// Reads and validates receiver media capabilities.
+///
+/// # Errors
+///
+/// Returns an error for malformed capabilities, unsupported values, or failed I/O.
+pub fn read_media_offer(mut reader: impl Read) -> io::Result<MediaOffer> {
+    let mut bytes = [0_u8; MEDIA_NEGOTIATION_LENGTH];
+    reader.read_exact(&mut bytes)?;
+    validate_prefix(&bytes, 5)?;
+    let offer = MediaOffer {
+        maximum_fps: bytes[7],
+        maximum_width: u16::from_be_bytes([bytes[8], bytes[9]]),
+        maximum_height: u16::from_be_bytes([bytes[10], bytes[11]]),
+        modes: u32::from_be_bytes([bytes[12], bytes[13], bytes[14], bytes[15]]),
+    };
+    validate_media_limits(offer.maximum_width, offer.maximum_height, offer.maximum_fps)?;
+    if offer.modes == 0 || offer.modes & !0x0f != 0 {
+        return Err(invalid_data("media offer contains unsupported modes"));
+    }
+    Ok(offer)
+}
+
+/// Writes the host's selected media family and limits.
+///
+/// # Errors
+///
+/// Returns an error for invalid limits or failed I/O.
+pub fn write_media_selection(selection: MediaSelection, mut writer: impl Write) -> io::Result<()> {
+    validate_media_limits(
+        selection.maximum_width,
+        selection.maximum_height,
+        selection.maximum_fps,
+    )?;
+    let mut bytes = [0_u8; MEDIA_NEGOTIATION_LENGTH];
+    write_prefix(&mut bytes, 6);
+    bytes[7] = selection.mode as u8;
+    bytes[8] = selection.maximum_fps;
+    bytes[10..12].copy_from_slice(&selection.maximum_width.to_be_bytes());
+    bytes[12..14].copy_from_slice(&selection.maximum_height.to_be_bytes());
+    writer.write_all(&bytes)
+}
+
+/// Reads and validates the selected media family and limits.
+///
+/// # Errors
+///
+/// Returns an error for malformed or unsupported selection values or failed I/O.
+pub fn read_media_selection(mut reader: impl Read) -> io::Result<MediaSelection> {
+    let mut bytes = [0_u8; MEDIA_NEGOTIATION_LENGTH];
+    reader.read_exact(&mut bytes)?;
+    validate_prefix(&bytes, 6)?;
+    if bytes[9] != 0 || bytes[14..].iter().any(|byte| *byte != 0) {
+        return Err(invalid_data("media selection reserved bytes are nonzero"));
+    }
+    let mode = match bytes[7] {
+        1 => MediaMode::AdaptiveQoi,
+        2 => MediaMode::H264,
+        3 => MediaMode::Hevc,
+        4 => MediaMode::Av1,
+        _ => return Err(invalid_data("media selection contains an unsupported mode")),
+    };
+    let selection = MediaSelection {
+        mode,
+        maximum_fps: bytes[8],
+        maximum_width: u16::from_be_bytes([bytes[10], bytes[11]]),
+        maximum_height: u16::from_be_bytes([bytes[12], bytes[13]]),
+    };
+    validate_media_limits(
+        selection.maximum_width,
+        selection.maximum_height,
+        selection.maximum_fps,
+    )?;
+    Ok(selection)
+}
+
+fn validate_media_limits(width: u16, height: u16, fps: u8) -> io::Result<()> {
+    if width == 0 || height == 0 || !(2..=240).contains(&fps) {
+        return Err(invalid_data("invalid media dimensions or cadence"));
+    }
+    Ok(())
+}
+
+fn write_prefix(bytes: &mut [u8], message_type: u8) {
+    bytes[..4].copy_from_slice(&MAGIC);
+    bytes[4..6].copy_from_slice(&VERSION.to_be_bytes());
+    bytes[6] = message_type;
+}
+
+fn validate_prefix(bytes: &[u8], expected_type: u8) -> io::Result<()> {
+    if bytes.len() < REQUEST_LENGTH
+        || bytes[..4] != MAGIC
+        || u16::from_be_bytes([bytes[4], bytes[5]]) != VERSION
+        || bytes[6] != expected_type
+    {
+        return Err(invalid_data("invalid Ascry media negotiation message"));
+    }
+    Ok(())
 }
 
 /// Writes an authenticated request to end the application session cleanly.
@@ -317,9 +483,11 @@ fn invalid_data(message: &'static str) -> io::Error {
 #[cfg(test)]
 mod tests {
     use super::{
-        Codec, FrameHeader, FrameRequest, InputEvent, MAX_PAYLOAD_LENGTH, MessageType,
-        PointerButton, message_type, read_disconnect, read_frame_request, read_input_event,
-        write_disconnect, write_frame_request, write_input_event,
+        Codec, FrameHeader, FrameRequest, InputEvent, MAX_PAYLOAD_LENGTH, MediaMode, MediaOffer,
+        MediaSelection, MessageType, PointerButton, message_type, read_disconnect,
+        read_frame_request, read_input_event, read_media_offer, read_media_selection,
+        write_disconnect, write_frame_request, write_input_event, write_media_offer,
+        write_media_selection,
     };
 
     #[test]
@@ -341,6 +509,67 @@ mod tests {
         read_disconnect(&wire).unwrap();
         wire.push(0);
         assert!(read_disconnect(&wire).is_err());
+    }
+
+    #[test]
+    fn media_offer_and_selection_round_trip() {
+        let offer = MediaOffer {
+            modes: MediaMode::AdaptiveQoi.flag() | MediaMode::H264.flag() | MediaMode::Hevc.flag(),
+            maximum_width: 3840,
+            maximum_height: 2160,
+            maximum_fps: 120,
+        };
+        let mut wire = Vec::new();
+        write_media_offer(offer, &mut wire).unwrap();
+        assert_eq!(message_type(&wire).unwrap(), MessageType::MediaOffer);
+        assert_eq!(read_media_offer(wire.as_slice()).unwrap(), offer);
+        assert!(offer.supports(MediaMode::H264));
+        assert!(!offer.supports(MediaMode::Av1));
+
+        let selection = MediaSelection {
+            mode: MediaMode::H264,
+            maximum_width: 2560,
+            maximum_height: 1440,
+            maximum_fps: 60,
+        };
+        wire.clear();
+        write_media_selection(selection, &mut wire).unwrap();
+        assert_eq!(message_type(&wire).unwrap(), MessageType::MediaSelection);
+        assert_eq!(read_media_selection(wire.as_slice()).unwrap(), selection);
+    }
+
+    #[test]
+    fn media_negotiation_rejects_invalid_limits_modes_and_reserved_bytes() {
+        let invalid = MediaOffer {
+            modes: MediaMode::AdaptiveQoi.flag(),
+            maximum_width: 1920,
+            maximum_height: 1080,
+            maximum_fps: 1,
+        };
+        assert!(write_media_offer(invalid, Vec::new()).is_err());
+
+        let valid = MediaOffer {
+            maximum_fps: 60,
+            ..invalid
+        };
+        let mut wire = Vec::new();
+        write_media_offer(valid, &mut wire).unwrap();
+        wire[15] |= 0x80;
+        assert!(read_media_offer(wire.as_slice()).is_err());
+
+        wire.clear();
+        write_media_selection(
+            MediaSelection {
+                mode: MediaMode::AdaptiveQoi,
+                maximum_width: 1920,
+                maximum_height: 1080,
+                maximum_fps: 60,
+            },
+            &mut wire,
+        )
+        .unwrap();
+        wire[9] = 1;
+        assert!(read_media_selection(wire.as_slice()).is_err());
     }
 
     #[test]

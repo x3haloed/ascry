@@ -12,7 +12,9 @@ use ascry_media::{AdaptiveQoiEncoder, RawFrame, VideoEncoder as _};
 #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
 use ascry_media::{DecodedUpdate, QoiDecoder, VideoDecoder as _};
 use ascry_protocol::{
-    FrameHeader, MessageType, message_type, read_disconnect, read_frame_request, read_input_event,
+    FrameHeader, MediaMode, MediaOffer, MediaSelection, MessageType, message_type, read_disconnect,
+    read_frame_request, read_input_event, read_media_offer, read_media_selection,
+    write_media_offer, write_media_selection,
 };
 #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
 use ascry_protocol::{
@@ -98,6 +100,7 @@ fn serve_client(
         log_file,
         &format!("authorized viewer '{authorized_name}' connected from {peer}"),
     );
+    negotiate_host_media(&mut channel, target_fps, log_file)?;
     let mut input = ascry_input::open_physical_console(display)?;
     let mut pointer_observation_attempted = false;
     let mut observed_key_usage = None;
@@ -127,6 +130,9 @@ fn serve_client(
                 read_disconnect(&request)?;
                 input.release_all()?;
                 return Ok(());
+            }
+            MessageType::MediaOffer | MessageType::MediaSelection => {
+                return Err("media negotiation was repeated after selection".into());
             }
         };
         let requested_interval = Duration::from_secs_f64(1.0 / f64::from(frame_request.target_fps));
@@ -163,6 +169,39 @@ fn serve_client(
         channel.send(&response)?;
         sequence = sequence.wrapping_add(1);
     }
+}
+
+fn negotiate_host_media(
+    channel: &mut SecureChannel<TcpStream>,
+    target_fps: u32,
+    log_file: &mut Option<std::fs::File>,
+) -> Result<(), Box<dyn Error>> {
+    let offer_message = channel.receive()?;
+    if message_type(&offer_message)? != MessageType::MediaOffer {
+        return Err("viewer did not negotiate media before requesting a session".into());
+    }
+    let offer = read_media_offer(offer_message.as_slice())?;
+    if !offer.supports(MediaMode::AdaptiveQoi) {
+        return Err("viewer and host have no media mode in common".into());
+    }
+    let selected_fps = u8::try_from(target_fps.min(u32::from(offer.maximum_fps)))?;
+    let selection = MediaSelection {
+        mode: MediaMode::AdaptiveQoi,
+        maximum_width: offer.maximum_width,
+        maximum_height: offer.maximum_height,
+        maximum_fps: selected_fps,
+    };
+    let mut selection_message = Vec::new();
+    write_media_selection(selection, &mut selection_message)?;
+    channel.send(&selection_message)?;
+    host_log(
+        log_file,
+        &format!(
+            "media selected {:?} at up to {selected_fps} fps",
+            selection.mode
+        ),
+    );
+    Ok(())
 }
 
 fn observe_input(
@@ -224,6 +263,7 @@ pub fn probe_pointer(
     stream.set_nodelay(true)?;
     let mut channel = SecureChannel::connect(stream, identity)?;
     channel.require_remote(expected_host)?;
+    negotiate_media(&mut channel, 60)?;
 
     let mut message = Vec::new();
     write_input_event(InputEvent::PointerMove { x, y }, &mut message)?;
@@ -250,6 +290,7 @@ pub fn probe_key(
     stream.set_nodelay(true)?;
     let mut channel = SecureChannel::connect(stream, identity)?;
     channel.require_remote(expected_host)?;
+    negotiate_media(&mut channel, 60)?;
 
     let mut message = Vec::new();
     write_input_event(
@@ -272,6 +313,38 @@ fn micros(duration: Duration) -> u32 {
     u32::try_from(duration.as_micros()).unwrap_or(u32::MAX)
 }
 
+fn negotiate_media(
+    channel: &mut SecureChannel<TcpStream>,
+    maximum_fps: u8,
+) -> Result<MediaSelection, Box<dyn Error>> {
+    let offer = MediaOffer {
+        modes: MediaMode::AdaptiveQoi.flag(),
+        maximum_width: u16::MAX,
+        maximum_height: u16::MAX,
+        maximum_fps,
+    };
+    let mut message = Vec::new();
+    write_media_offer(offer, &mut message)?;
+    channel.send(&message)?;
+    let response = channel.receive()?;
+    if message_type(&response)? != MessageType::MediaSelection {
+        return Err("host did not select media before starting the session".into());
+    }
+    let selection = read_media_selection(response.as_slice())?;
+    if !offer.supports(selection.mode)
+        || selection.maximum_width > offer.maximum_width
+        || selection.maximum_height > offer.maximum_height
+        || selection.maximum_fps > offer.maximum_fps
+    {
+        return Err("host selected media outside the authenticated offer".into());
+    }
+    println!(
+        "media_mode={:?} maximum_fps={}",
+        selection.mode, selection.maximum_fps
+    );
+    Ok(selection)
+}
+
 #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
 #[allow(
     clippy::too_many_lines,
@@ -290,8 +363,9 @@ pub fn view(
     stream.set_nodelay(true)?;
     let mut channel = SecureChannel::connect(stream, identity)?;
     channel.require_remote(expected_host)?;
+    let selection = negotiate_media(&mut channel, 60)?;
     let mut frame_request = Vec::new();
-    let mut cadence = CadenceController::new(60);
+    let mut cadence = CadenceController::new(selection.maximum_fps);
     let mut window: Option<Window> = None;
     let mut display_pixels = Vec::new();
     let mut interval_started = Instant::now();
