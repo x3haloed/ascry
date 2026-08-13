@@ -19,14 +19,14 @@ use ascry_media::{AdaptiveQoiEncoder, H264Encoder, RawFrame};
 #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
 use ascry_media::{DecodedUpdate, H264Decoder, QoiDecoder};
 use ascry_protocol::{
-    FrameHeader, MediaMode, MediaOffer, MediaSelection, MessageType, message_type, read_disconnect,
-    read_frame_request, read_input_event, read_media_offer, read_media_selection,
-    write_media_offer, write_media_selection,
+    FrameHeader, MediaMode, MediaOffer, MediaSelection, MessageType, message_type,
+    read_clipboard_text, read_disconnect, read_frame_request, read_input_event, read_media_offer,
+    read_media_selection, write_media_offer, write_media_selection,
 };
 #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
 use ascry_protocol::{
-    FrameRequest, InputEvent, PointerButton, write_disconnect, write_frame_request,
-    write_input_event,
+    FrameRequest, InputEvent, PointerButton, write_clipboard_text, write_disconnect,
+    write_frame_request, write_input_event,
 };
 use ascry_session::{SecureChannel, SecureSender, StaticIdentity};
 
@@ -343,6 +343,16 @@ fn serve_client(
                         requests_in_flight.load(Ordering::Acquire),
                         log_file,
                     )?;
+                }
+                MessageType::ClipboardText => {
+                    input.paste_text(read_clipboard_text(&request)?)?;
+                    host_log(
+                        log_file,
+                        &format!(
+                            "remote clipboard text pasted at physical console bytes={}",
+                            request.len().saturating_sub(12)
+                        ),
+                    );
                 }
                 MessageType::FrameRequest => {
                     let request = read_frame_request(request.as_slice())?;
@@ -776,6 +786,30 @@ pub fn probe_text(
     send_disconnect(&mut channel)?;
     println!(
         "authenticated text probe sent {} bytes to {address}",
+        text.len()
+    );
+    Ok(())
+}
+
+/// Sends bounded UTF-8 text through the authenticated clipboard/paste path.
+pub fn probe_clipboard_text(
+    address: &str,
+    identity: &StaticIdentity,
+    expected_host: &[u8; 32],
+    text: &str,
+) -> Result<(), Box<dyn Error>> {
+    let stream = crate::network::connect(address)?;
+    stream.set_nodelay(true)?;
+    let mut channel = SecureChannel::connect(stream, identity)?;
+    channel.require_remote(expected_host)?;
+    negotiate_media(&mut channel, 60)?;
+    let mut message = Vec::new();
+    write_clipboard_text(text, &mut message)?;
+    channel.send(&message)?;
+    std::thread::sleep(Duration::from_millis(250));
+    send_disconnect(&mut channel)?;
+    println!(
+        "authenticated clipboard paste probe sent {} UTF-8 bytes to {address}",
         text.len()
     );
     Ok(())
@@ -1294,6 +1328,7 @@ fn view_attempt(
     let mut previous_keys = HashSet::new();
     let mut previous_buttons = [false; 3];
     let mut previous_pointer = None;
+    let mut paste_chord_active = false;
     let mut was_active = false;
     let mut decoder = media_decoder(selection.mode)?;
     let request_depth = frame_request_depth(selection.mode);
@@ -1372,12 +1407,14 @@ fn view_attempt(
                 &mut previous_keys,
                 &mut previous_buttons,
                 &mut previous_pointer,
+                &mut paste_chord_active,
             )?;
         } else if was_active {
             send_input(&mut channel, InputEvent::ReleaseAll)?;
             previous_keys.clear();
             previous_buttons.fill(false);
             previous_pointer = None;
+            paste_chord_active = false;
         }
         was_active = is_active;
 
@@ -1501,12 +1538,32 @@ fn send_window_input(
     previous_keys: &mut std::collections::HashSet<minifb::Key>,
     previous_buttons: &mut [bool; 3],
     previous_pointer: &mut Option<(u16, u16)>,
+    paste_chord_active: &mut bool,
 ) -> Result<(), Box<dyn Error>> {
     use std::collections::HashSet;
 
     use minifb::{MouseButton, MouseMode};
 
     let current_keys: HashSet<_> = window.get_keys().into_iter().collect();
+    let paste_pressed = paste_shortcut_pressed(&current_keys);
+    if paste_pressed && !*paste_chord_active {
+        send_input(channel, InputEvent::ReleaseAll)?;
+        previous_keys.clear();
+        match local_clipboard_text() {
+            Ok(text) => {
+                let mut message = Vec::new();
+                write_clipboard_text(&text, &mut message)?;
+                channel.send(&message)?;
+                println!("sent authenticated clipboard text bytes={}", text.len());
+            }
+            Err(error) => eprintln!("could not paste local clipboard: {error}"),
+        }
+    }
+    if paste_pressed || *paste_chord_active {
+        *paste_chord_active = paste_pressed;
+        *previous_keys = current_keys;
+        return Ok(());
+    }
     for key in current_keys.difference(previous_keys) {
         if let Some(usage) = key_to_hid_usage(*key) {
             send_input(
@@ -1581,6 +1638,31 @@ fn send_window_input(
         }
     }
     Ok(())
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
+fn local_clipboard_text() -> Result<String, Box<dyn Error>> {
+    let mut clipboard = arboard::Clipboard::new()?;
+    let text = clipboard.get_text()?;
+    if text.is_empty() || text.len() > ascry_protocol::MAX_CLIPBOARD_TEXT_LENGTH {
+        return Err("clipboard text must contain 1 to 1048576 UTF-8 bytes".into());
+    }
+    Ok(text)
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
+fn paste_shortcut_pressed(keys: &std::collections::HashSet<minifb::Key>) -> bool {
+    keys.contains(&minifb::Key::V) && keys.iter().any(|key| paste_modifier(*key))
+}
+
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+fn paste_modifier(key: minifb::Key) -> bool {
+    matches!(key, minifb::Key::LeftCtrl | minifb::Key::RightCtrl)
+}
+
+#[cfg(target_os = "macos")]
+fn paste_modifier(key: minifb::Key) -> bool {
+    matches!(key, minifb::Key::LeftSuper | minifb::Key::RightSuper)
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
@@ -1747,7 +1829,22 @@ pub fn view(
 
 #[cfg(test)]
 mod tests {
-    use super::{ascii_key, host_target_bitrate_bps, viewer_title};
+    use super::{ascii_key, host_target_bitrate_bps, paste_shortcut_pressed, viewer_title};
+
+    #[test]
+    fn native_paste_shortcut_requires_v_and_the_platform_modifier() {
+        use std::collections::HashSet;
+
+        use minifb::Key;
+
+        #[cfg(target_os = "macos")]
+        let modifier = Key::LeftSuper;
+        #[cfg(any(target_os = "linux", target_os = "windows"))]
+        let modifier = Key::LeftCtrl;
+        assert!(paste_shortcut_pressed(&HashSet::from([modifier, Key::V])));
+        assert!(!paste_shortcut_pressed(&HashSet::from([modifier])));
+        assert!(!paste_shortcut_pressed(&HashSet::from([Key::V])));
+    }
 
     #[test]
     fn printable_ascii_maps_to_physical_hid_keys() {

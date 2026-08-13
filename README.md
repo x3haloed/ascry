@@ -203,6 +203,12 @@ keyboard keys control the authorized Linux X11 console. Escape is sent to the
 remote computer; close the viewer window to disconnect. Moving focus away from
 the viewer releases all remotely held keys and buttons.
 
+The familiar local paste shortcut—Command+V on macOS, Ctrl+V on Windows and
+Linux—reads up to one MiB of UTF-8 text from the client clipboard, carries it
+inside the existing authenticated session, places it on the host's physical
+console clipboard, and invokes the host platform's normal paste shortcut. It
+does not continuously synchronize either clipboard or transfer images/files.
+
 The viewer opens a visible status surface before its first network attempt, so
 an unavailable VPN or host does not leave a graphical launcher apparently doing
 nothing. The same window can be resized without being recreated or snapping
@@ -317,7 +323,7 @@ portable software reference encoder. The authenticated client advertises both
 families and rejects any selection outside its offer. H.264 viewers keep at most
 two frame requests outstanding to overlap decode with host production, while
 Adaptive QOI retains one-request backpressure for constrained links.
-Protocol v4 frame requests also carry a receiver-selected bitrate from 250 to
+Protocol v5 frame requests also carry a receiver-selected bitrate from 250 to
 100,000 kbit/s. The current host clamps video to 20,000 kbit/s; the delivery
 controller halves both cadence and bitrate after sustained slow changed frames,
 never dropping below 2 fps or 500 kbit/s, and recovers each gradually. Windows
@@ -363,6 +369,10 @@ ascry text-probe CLIENT_KEY HOST_PUBLIC_KEY HOST:4949 'printable text'
 It is authenticated, adds no clipboard or command-execution protocol, and
 releases every key plus a final `ReleaseAll`. Its effect depends on the focused
 application and active keyboard layout, just like local typing.
+
+`clipboard-paste-probe` exercises the separate UTF-8 clipboard path without a
+viewer. It changes the host clipboard and invokes paste in the focused remote
+application, so use only disposable text and a known-safe focus target.
 
 `stream-benchmark` accepts optional frame-count and bitrate arguments, making
 the actual encrypted codec path reproducible at a constrained target:

@@ -16,6 +16,7 @@ pub struct MacOsInput {
     held_keys: HashSet<u16>,
     held_buttons: HashSet<PointerButton>,
     position: CGPoint,
+    clipboard: Option<arboard::Clipboard>,
 }
 
 impl MacOsInput {
@@ -33,6 +34,7 @@ impl MacOsInput {
             held_keys: HashSet::new(),
             held_buttons: HashSet::new(),
             position,
+            clipboard: None,
         })
     }
 
@@ -138,6 +140,22 @@ impl InputInjector for MacOsInput {
             self.post_button(button, false)?;
         }
         Ok(())
+    }
+
+    fn paste_text(&mut self, text: &str) -> Result<(), Box<dyn Error>> {
+        self.release_all()?;
+        let clipboard = self.clipboard.get_or_insert(arboard::Clipboard::new()?);
+        clipboard.set_text(text)?;
+        self.post_key(0xe3, true)?;
+        let paste = self
+            .post_key(0x19, true)
+            .and_then(|()| self.post_key(0x19, false))
+            .and_then(|()| self.post_key(0xe3, false));
+        if paste.is_err() {
+            let _ = self.post_key(0x19, false);
+            let _ = self.post_key(0xe3, false);
+        }
+        paste
     }
 }
 

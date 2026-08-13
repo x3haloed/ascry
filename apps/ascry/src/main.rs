@@ -598,6 +598,32 @@ fn main() {
             }
             return;
         }
+        Some(command) if command == std::ffi::OsStr::new("clipboard-paste-probe") => {
+            let Some(identity_path) = arguments.next() else {
+                exit_with_usage(
+                    "clipboard-paste-probe requires IDENTITY_PATH EXPECTED_HOST_KEY ADDRESS TEXT",
+                );
+            };
+            let Some(expected_host) = arguments.next().and_then(|value| value.into_string().ok())
+            else {
+                exit_with_usage("clipboard-paste-probe requires the expected host public key");
+            };
+            let Some(address) = arguments.next().and_then(|value| value.into_string().ok()) else {
+                exit_with_usage("clipboard-paste-probe requires a host address");
+            };
+            let Some(text) = arguments.next().and_then(|value| value.into_string().ok()) else {
+                exit_with_usage("clipboard-paste-probe requires UTF-8 text");
+            };
+            let result = identity::load(Path::new(&identity_path)).and_then(|identity| {
+                let expected_host = identity::parse_public(&expected_host)?;
+                stream::probe_clipboard_text(&address, &identity, &expected_host, &text)
+            });
+            if let Err(error) = result {
+                eprintln!("clipboard paste probe failed: {error}");
+                std::process::exit(1);
+            }
+            return;
+        }
         Some(command) if command == std::ffi::OsStr::new("input-video-probe") => {
             let Some(identity_path) = arguments.next() else {
                 exit_with_usage(

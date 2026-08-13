@@ -3,13 +3,15 @@
 use std::io::{self, Read, Write};
 
 const MAGIC: [u8; 4] = *b"ASCR";
-const VERSION: u16 = 4;
+const VERSION: u16 = 5;
 const HEADER_LENGTH: usize = 32;
 const REQUEST_LENGTH: usize = 8;
 const FRAME_REQUEST_LENGTH: usize = 12;
 const INPUT_LENGTH: usize = 16;
 const MEDIA_NEGOTIATION_LENGTH: usize = 16;
+const CLIPBOARD_HEADER_LENGTH: usize = 12;
 pub const MAX_PAYLOAD_LENGTH: u32 = 64 * 1024 * 1024;
+pub const MAX_CLIPBOARD_TEXT_LENGTH: usize = 1024 * 1024;
 pub const MIN_VIDEO_BITRATE_KBPS: u32 = 250;
 pub const MAX_VIDEO_BITRATE_KBPS: u32 = 100_000;
 
@@ -22,6 +24,7 @@ pub enum MessageType {
     Disconnect,
     MediaOffer,
     MediaSelection,
+    ClipboardText,
 }
 
 /// Identifies a complete application message without consuming it.
@@ -43,6 +46,7 @@ pub fn message_type(message: &[u8]) -> io::Result<MessageType> {
         4 => Ok(MessageType::Disconnect),
         5 => Ok(MessageType::MediaOffer),
         6 => Ok(MessageType::MediaSelection),
+        7 => Ok(MessageType::ClipboardText),
         _ => Err(invalid_data("unsupported Ascry message type")),
     }
 }
@@ -236,6 +240,60 @@ pub fn read_disconnect(message: &[u8]) -> io::Result<()> {
         return Err(invalid_data("invalid Ascry disconnect message"));
     }
     Ok(())
+}
+
+/// Writes bounded UTF-8 text for an authenticated remote paste operation.
+///
+/// # Errors
+///
+/// Returns an error when the text is empty, exceeds one MiB, or cannot be written.
+pub fn write_clipboard_text(text: &str, mut writer: impl Write) -> io::Result<()> {
+    if text.is_empty() || text.len() > MAX_CLIPBOARD_TEXT_LENGTH {
+        return Err(invalid_data(
+            "clipboard text must contain 1 to 1048576 UTF-8 bytes",
+        ));
+    }
+    let length = u32::try_from(text.len())
+        .map_err(|_| invalid_data("clipboard text length cannot be represented"))?;
+    let mut header = [0_u8; CLIPBOARD_HEADER_LENGTH];
+    write_prefix(&mut header, 7);
+    header[8..12].copy_from_slice(&length.to_be_bytes());
+    writer.write_all(&header)?;
+    writer.write_all(text.as_bytes())
+}
+
+/// Reads one exact bounded authenticated UTF-8 clipboard message.
+///
+/// # Errors
+///
+/// Returns an error for malformed framing, invalid UTF-8, or an out-of-range length.
+pub fn read_clipboard_text(message: &[u8]) -> io::Result<&str> {
+    if message.len() < CLIPBOARD_HEADER_LENGTH {
+        return Err(invalid_data("clipboard message is truncated"));
+    }
+    validate_prefix(message, 7)?;
+    if message[7] != 0 {
+        return Err(invalid_data("clipboard message reserved byte is nonzero"));
+    }
+    let length = usize::try_from(u32::from_be_bytes([
+        message[8],
+        message[9],
+        message[10],
+        message[11],
+    ]))
+    .map_err(|_| invalid_data("clipboard text length cannot be represented"))?;
+    if length == 0 || length > MAX_CLIPBOARD_TEXT_LENGTH {
+        return Err(invalid_data(
+            "clipboard text length is outside supported bounds",
+        ));
+    }
+    if message.len() != CLIPBOARD_HEADER_LENGTH + length {
+        return Err(invalid_data(
+            "clipboard message length does not match its payload",
+        ));
+    }
+    std::str::from_utf8(&message[CLIPBOARD_HEADER_LENGTH..])
+        .map_err(|_| invalid_data("clipboard text is not valid UTF-8"))
 }
 
 /// Pointer buttons with stable cross-platform wire values.
@@ -500,11 +558,12 @@ fn invalid_data(message: &'static str) -> io::Error {
 #[cfg(test)]
 mod tests {
     use super::{
-        Codec, FrameHeader, FrameRequest, InputEvent, MAX_PAYLOAD_LENGTH, MAX_VIDEO_BITRATE_KBPS,
-        MIN_VIDEO_BITRATE_KBPS, MediaMode, MediaOffer, MediaSelection, MessageType, PointerButton,
-        message_type, read_disconnect, read_frame_request, read_input_event, read_media_offer,
-        read_media_selection, write_disconnect, write_frame_request, write_input_event,
-        write_media_offer, write_media_selection,
+        Codec, FrameHeader, FrameRequest, InputEvent, MAX_CLIPBOARD_TEXT_LENGTH,
+        MAX_PAYLOAD_LENGTH, MAX_VIDEO_BITRATE_KBPS, MIN_VIDEO_BITRATE_KBPS, MediaMode, MediaOffer,
+        MediaSelection, MessageType, PointerButton, message_type, read_clipboard_text,
+        read_disconnect, read_frame_request, read_input_event, read_media_offer,
+        read_media_selection, write_clipboard_text, write_disconnect, write_frame_request,
+        write_input_event, write_media_offer, write_media_selection,
     };
 
     #[test]
@@ -556,6 +615,28 @@ mod tests {
         read_disconnect(&wire).unwrap();
         wire.push(0);
         assert!(read_disconnect(&wire).is_err());
+    }
+
+    #[test]
+    fn clipboard_text_is_bounded_exact_utf8() {
+        let expected = "hello from macOS — λ";
+        let mut wire = Vec::new();
+        write_clipboard_text(expected, &mut wire).unwrap();
+        assert_eq!(message_type(&wire).unwrap(), MessageType::ClipboardText);
+        assert_eq!(read_clipboard_text(&wire).unwrap(), expected);
+
+        let mut extended = wire.clone();
+        extended.push(0);
+        assert!(read_clipboard_text(&extended).is_err());
+        wire[7] = 1;
+        assert!(read_clipboard_text(&wire).is_err());
+        assert!(write_clipboard_text("", Vec::new()).is_err());
+        assert!(
+            write_clipboard_text(&"x".repeat(MAX_CLIPBOARD_TEXT_LENGTH + 1), Vec::new()).is_err()
+        );
+
+        let invalid_utf8 = [b'A', b'S', b'C', b'R', 0, 5, 7, 0, 0, 0, 0, 1, 0xff];
+        assert!(read_clipboard_text(&invalid_utf8).is_err());
     }
 
     #[test]

@@ -20,13 +20,19 @@ not a claim that Ascry has received an independent security audit.
   direction has exactly one owner of its monotonically increasing Noise nonce.
   The host's video worker cannot create or bypass an input authority.
 - Decrypted application messages are limited to 64 MiB before allocation.
-- Protocol-v4 frame requests reject cadence outside 2–240 fps and bitrate
+- Protocol-v5 frame requests reject cadence outside 2–240 fps and bitrate
   outside 250–100,000 kbit/s. The host independently clamps applied H.264
   bitrate to 20,000 kbit/s.
 - `text-probe` is bounded to 2048 printable ASCII bytes and translates them to
   ordinary authenticated physical-key events. It adds no remote shell or
   clipboard authority; every key is explicitly released and the sequence ends
   with `ReleaseAll`.
+- Clipboard paste accepts only exact, valid UTF-8 messages from an already
+  authorized session and rejects empty or greater-than-one-MiB payloads. It is
+  explicitly triggered by the viewer's paste shortcut; Ascry does not monitor
+  or automatically synchronize clipboard contents. The host releases remotely
+  held input before replacing its clipboard and injecting the native paste
+  chord.
 - Unix private-key files are created with mode `0600`, and in-memory identity
   values are zeroized when dropped.
 - The host binds to loopback by default. The current operating procedure uses
@@ -172,6 +178,13 @@ interactive-token, least-privilege logon task for the current owner. The task
 contains neither a password nor a SYSTEM identity. Consequently, it begins
 only after that owner has logged in and cannot control elevated application
 windows.
+
+Protocol v5 clipboard paste was live-verified from the installed macOS client
+to the installed Windows physical-console host. A new unsaved Notepad tab
+received exact UTF-8 text containing accented Latin, Greek, emoji, punctuation,
+and a Windows path; an authenticated remote capture confirmed the result. The
+host log records only the payload byte count, not clipboard contents. Existing
+files were not modified or saved.
 
 Registration and logon triggers repeat once per minute indefinitely with
 `IgnoreNew`. Registration starts supervision immediately; logon reestablishes

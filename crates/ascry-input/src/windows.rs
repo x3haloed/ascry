@@ -20,6 +20,7 @@ use crate::InputInjector;
 pub struct WindowsInput {
     held_keys: HashSet<u16>,
     held_buttons: HashSet<PointerButton>,
+    clipboard: Option<arboard::Clipboard>,
 }
 
 impl WindowsInput {
@@ -30,6 +31,7 @@ impl WindowsInput {
         Ok(Self {
             held_keys: HashSet::new(),
             held_buttons: HashSet::new(),
+            clipboard: None,
         })
     }
 
@@ -142,6 +144,21 @@ impl InputInjector for WindowsInput {
         }
         let state = unsafe { GetAsyncKeyState(i32::try_from(virtual_key)?) };
         Ok(Some(state < 0))
+    }
+
+    fn paste_text(&mut self, text: &str) -> Result<(), Box<dyn Error>> {
+        self.release_all()?;
+        let clipboard = self.clipboard.get_or_insert(arboard::Clipboard::new()?);
+        clipboard.set_text(text)?;
+        Self::send_key(0xe0, true)?;
+        let paste = Self::send_key(0x19, true)
+            .and_then(|()| Self::send_key(0x19, false))
+            .and_then(|()| Self::send_key(0xe0, false));
+        if paste.is_err() {
+            let _ = Self::send_key(0x19, false);
+            let _ = Self::send_key(0xe0, false);
+        }
+        paste
     }
 }
 

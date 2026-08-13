@@ -41,7 +41,17 @@ A person can use Ascry to access and manage their own computers from elsewhere�
 - **Invariant:** A publish-ready Ascry provides a usable desktop when the host has no physical monitor attached.
   **Evidence:** The project owner explicitly requires eventual headless-host operation. A synthetic display may support the physical-console session without creating a separate virtual user session.
 
+- **Invariant:** Routine administration does not require commands and other text to be retyped character by character on the remote computer.
+  **Evidence:** During real Windows setup, the project owner explicitly reported that lacking paste or a physical keyboard made continued administration unreasonably difficult.
+
 ## Prediction errors
+
+### Linux short-session clipboard acceptance is confounded by the existing viewer
+
+- **Expected:** A short authenticated clipboard probe would paste into the visibly focused Mousepad document on the Linux physical console.
+- **Observed:** Every fresh diagnostic session raised the existing NoMachine “desktop is currently viewed” overlay immediately before paste; authenticated captures showed the target document remained blank.
+- **Uncertain:** Whether the X11 clipboard/paste implementation works in a persistent viewer session after ordinary focus selection; isolated probes cannot currently distinguish that from focus theft by the existing remote-view notification.
+- **Evidence:** Repeated protocol-v5 probes and authenticated 1024×768 console captures on 2026-08-13; Windows accepted the identical UTF-8 protocol path exactly.
 
 <!--
 Keep only material, unresolved disagreements with reality.

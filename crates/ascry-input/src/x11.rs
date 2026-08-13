@@ -22,6 +22,7 @@ pub struct X11Input {
     min_keycode: u8,
     held_keys: HashSet<u8>,
     held_buttons: HashSet<u8>,
+    clipboard: Option<arboard::Clipboard>,
 }
 
 impl X11Input {
@@ -45,6 +46,7 @@ impl X11Input {
             connection,
             held_keys: HashSet::new(),
             held_buttons: HashSet::new(),
+            clipboard: None,
         })
     }
 
@@ -154,6 +156,33 @@ impl InputInjector for X11Input {
             )?;
         }
         self.connection.flush()?;
+        Ok(())
+    }
+
+    fn paste_text(&mut self, text: &str) -> Result<(), Box<dyn Error>> {
+        self.release_all()?;
+        let clipboard = self.clipboard.get_or_insert(arboard::Clipboard::new()?);
+        clipboard.set_text(text)?;
+        for event in [
+            InputEvent::Key {
+                usage: 0xe0,
+                pressed: true,
+            },
+            InputEvent::Key {
+                usage: 0x19,
+                pressed: true,
+            },
+            InputEvent::Key {
+                usage: 0x19,
+                pressed: false,
+            },
+            InputEvent::Key {
+                usage: 0xe0,
+                pressed: false,
+            },
+        ] {
+            self.apply(event)?;
+        }
         Ok(())
     }
 }

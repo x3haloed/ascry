@@ -38,7 +38,7 @@ only schedules capture and presents explicit full/region updates. Native
 hardware codecs can therefore replace media representation without taking a
 dependency on the Noise session or minifb viewer.
 
-Every authenticated protocol-v4 session begins with a receiver media offer
+Every authenticated protocol-v5 session begins with a receiver media offer
 and a host selection. The offer bounds resolution and cadence and independently
 advertises adaptive QOI, H.264, HEVC, and AV1 families. The host must select
 inside those bounds before it may accept frame or input traffic; invalid mode
@@ -124,7 +124,7 @@ universally correct.
 
 Ascry's receiver-driven requests provide hard backpressure. The
 `ascry-adaptation` crate turns observed request-to-render time, changed content,
-and payload presence into bounded cadence and bitrate targets. Every protocol-v4
+and payload presence into bounded cadence and bitrate targets. Every protocol-v5
 frame request carries a validated 2–240 fps ceiling and 250–100,000 kbit/s
 target; the host applies its own cadence and 20,000 kbit/s ceilings. Sustained
 slow changed frames reduce both targets multiplicatively to 2 fps/500 kbit/s

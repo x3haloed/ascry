@@ -51,6 +51,14 @@ pub trait InputInjector {
     fn key_pressed(&self, _usage: u16) -> Result<Option<bool>, Box<dyn Error>> {
         Ok(None)
     }
+
+    /// Places UTF-8 text in the physical console clipboard and invokes its
+    /// conventional paste shortcut in the focused application.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when clipboard ownership or input injection fails.
+    fn paste_text(&mut self, text: &str) -> Result<(), Box<dyn Error>>;
 }
 
 /// Opens the current platform's physical-console input backend.
