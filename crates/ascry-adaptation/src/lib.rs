@@ -75,15 +75,22 @@ impl CadenceController {
         let severe = sample.changed
             && sample.payload_bytes > 0
             && service_latency > interval.saturating_mul(4).max(Duration::from_millis(500));
-        let slow = sample.changed
-            && sample.payload_bytes > 0
-            && service_latency > interval.saturating_mul(2).max(Duration::from_millis(120));
+        let slow_threshold = interval
+            .saturating_add(interval / 2)
+            .max(interval.saturating_add(Duration::from_millis(20)));
+        let slow = sample.changed && sample.payload_bytes > 0 && service_latency > slow_threshold;
 
         if severe || (slow && self.slow_changed_samples >= 1) {
             let old_fps = self.target_fps;
             let old_bitrate = self.target_bitrate_bps;
-            self.target_fps = (self.target_fps / 2).max(2);
-            self.target_bitrate_bps = (self.target_bitrate_bps / 2).max(self.minimum_bitrate_bps);
+            let bitrate_can_fall = self.target_bitrate_bps > self.minimum_bitrate_bps;
+            if bitrate_can_fall {
+                self.target_bitrate_bps =
+                    (self.target_bitrate_bps / 2).max(self.minimum_bitrate_bps);
+            }
+            if severe || !bitrate_can_fall {
+                self.target_fps = (self.target_fps / 2).max(2);
+            }
             self.slow_changed_samples = 0;
             self.responsive_samples = 0;
             return self.target_fps != old_fps || self.target_bitrate_bps != old_bitrate;
@@ -95,7 +102,10 @@ impl CadenceController {
         }
 
         self.slow_changed_samples = 0;
-        let responsive = service_latency <= interval.saturating_add(Duration::from_millis(75));
+        let responsive = service_latency
+            <= interval
+                .saturating_add(interval / 4)
+                .saturating_add(Duration::from_millis(5));
         if responsive
             && (self.target_fps < self.maximum_fps
                 || self.target_bitrate_bps < self.maximum_bitrate_bps)
@@ -104,11 +114,14 @@ impl CadenceController {
             let recovery_samples = u16::from(self.target_fps).saturating_mul(3);
             if self.responsive_samples >= recovery_samples {
                 self.responsive_samples = 0;
-                self.target_fps = self.target_fps.saturating_add(1).min(self.maximum_fps);
-                self.target_bitrate_bps = self
-                    .target_bitrate_bps
-                    .saturating_add(500_000)
-                    .min(self.maximum_bitrate_bps);
+                if self.target_bitrate_bps < self.maximum_bitrate_bps {
+                    self.target_bitrate_bps = self
+                        .target_bitrate_bps
+                        .saturating_add(500_000)
+                        .min(self.maximum_bitrate_bps);
+                } else {
+                    self.target_fps = self.target_fps.saturating_add(1).min(self.maximum_fps);
+                }
                 return true;
             }
         } else {
@@ -140,7 +153,7 @@ mod tests {
             controller.observe(sample(600, true));
         }
         assert_eq!(controller.target_fps(), 3);
-        assert_eq!(controller.target_bitrate_bps(), 2_500_000);
+        assert_eq!(controller.target_bitrate_bps(), 500_000);
         for _ in 0..10 {
             controller.observe(sample(2_001, true));
         }
@@ -160,7 +173,7 @@ mod tests {
         for _ in 0..21 {
             controller.observe(sample(50, false));
         }
-        assert_eq!(controller.target_fps(), 8);
+        assert_eq!(controller.target_fps(), 7);
         assert_eq!(controller.target_bitrate_bps(), 5_500_000);
     }
 
@@ -168,7 +181,7 @@ mod tests {
     fn bounded_request_age_is_normalized_to_per_frame_service_latency() {
         let mut controller = CadenceController::new(60);
         let pipelined = DeliverySample {
-            request_to_render: Duration::from_millis(200),
+            request_to_render: Duration::from_millis(40),
             request_depth: 2,
             payload_bytes: 1_000_000,
             changed: true,
@@ -176,5 +189,21 @@ mod tests {
         assert!(!controller.observe(pipelined));
         assert!(!controller.observe(pipelined));
         assert_eq!(controller.target_fps(), 60);
+    }
+
+    #[test]
+    fn smooth_constrained_delivery_stabilizes_relative_to_target() {
+        let mut controller = CadenceController::new(60);
+        let constrained = DeliverySample {
+            request_to_render: Duration::from_millis(170),
+            request_depth: 2,
+            payload_bytes: 100_000,
+            changed: true,
+        };
+        for _ in 0..200 {
+            controller.observe(constrained);
+        }
+        assert_eq!(controller.target_fps(), 15);
+        assert_eq!(controller.target_bitrate_bps(), 2_500_000);
     }
 }

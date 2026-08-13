@@ -155,6 +155,34 @@ between halves. Encode remained 5.59/6.85 ms and decode 6.09/7.63 ms p50/p95.
 This proves the running AMD transform accepts a consequential mid-stream rate
 change while preserving the negotiated H.264 stream.
 
+### Reproducible constrained-link adaptation
+
+`throttle-once` is a loopback-only, one-connection TCP proxy that treats the
+encrypted session as opaque bytes and schedules downstream writes to a chosen
+rate. `stream-adaptation-benchmark` uses the same decoder and delivery
+controller as the windowed viewer. Together they make link-policy experiments
+reproducible without root access or a second security boundary.
+
+The first 2 Mbit/s run exposed two policy errors: fixed 75/120 ms tolerance
+floors classified a smooth saturated link as responsive, and both cadence and
+bitrate reacted repeatedly to the two frames already queued at the previous
+target. Target-relative thresholds, bitrate-first non-severe reduction, and a
+one-window hold-down after each change corrected those causes.
+
+The corrected 300-frame Windows hardware run stepped from 20,000 through
+10,000, 5,000, 2,500, 1,250 to 625 kbit/s while retaining a 60 fps target. It
+delivered 37.61 fps at 1.57 Mbit/s, with request-to-receive p50/p95 of
+28.78/87.13 ms, encode 5.55/6.56 ms, and decode 5.96/9.94 ms. It neither fell to
+the 500 kbit/s floor nor entered the earlier sawtooth.
+
+A 900-frame run began at 2 Mbit/s and raised the proxy ceiling to 20 Mbit/s
+after eight seconds without reconnecting. The controller reached 500 kbit/s
+and one severe sample reduced cadence to 30 fps; after capacity returned it
+recovered bitrate to 1,500 kbit/s while holding cadence. Overall delivery was
+28.74 fps with 58.04/74.26 ms request latency. A brief 500↔1,000 kbit/s
+transition remains useful tuning evidence, but recovery is bounded and does not
+restore load blindly.
+
 ## 2026-08-13: deterministic full-motion compatibility-codec baseline
 
 `benchmark-media` generates a deterministic frame whose entire 24-bit RGB

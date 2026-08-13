@@ -567,10 +567,48 @@ fn main() {
                     frames,
                     target_bitrate_kbps,
                     final_bitrate_kbps,
+                    false,
                 )
             });
             if let Err(error) = result {
                 eprintln!("stream benchmark failed: {error}");
+                std::process::exit(1);
+            }
+            return;
+        }
+        Some(command) if command == std::ffi::OsStr::new("stream-adaptation-benchmark") => {
+            let Some(identity_path) = arguments.next() else {
+                exit_with_usage(
+                    "stream-adaptation-benchmark requires IDENTITY_PATH EXPECTED_HOST_KEY ADDRESS [FRAMES]",
+                );
+            };
+            let Some(expected_host) = arguments.next().and_then(|value| value.into_string().ok())
+            else {
+                exit_with_usage(
+                    "stream-adaptation-benchmark requires the expected host public key",
+                );
+            };
+            let Some(address) = arguments.next().and_then(|value| value.into_string().ok()) else {
+                exit_with_usage("stream-adaptation-benchmark requires a host address");
+            };
+            let frames = arguments
+                .next()
+                .and_then(|value| value.to_str()?.parse().ok())
+                .unwrap_or(120);
+            let result = identity::load(Path::new(&identity_path)).and_then(|identity| {
+                let expected_host = identity::parse_public(&expected_host)?;
+                stream::benchmark(
+                    &address,
+                    &identity,
+                    &expected_host,
+                    frames,
+                    20_000,
+                    None,
+                    true,
+                )
+            });
+            if let Err(error) = result {
+                eprintln!("stream adaptation benchmark failed: {error}");
                 std::process::exit(1);
             }
             return;
@@ -598,6 +636,47 @@ fn main() {
                 ssh_identity.as_deref().map(Path::new),
             ) {
                 eprintln!("SSH tunnel supervisor failed: {error}");
+                std::process::exit(1);
+            }
+            return;
+        }
+        Some(command) if command == std::ffi::OsStr::new("throttle-once") => {
+            let Some(local_address) = arguments.next().and_then(|value| value.into_string().ok())
+            else {
+                exit_with_usage(
+                    "throttle-once requires LOCAL_ADDRESS DESTINATION DOWNSTREAM_KBPS [RECOVERY_KBPS RECOVERY_AFTER_SECONDS]",
+                );
+            };
+            let Some(destination) = arguments.next().and_then(|value| value.into_string().ok())
+            else {
+                exit_with_usage("throttle-once requires a destination");
+            };
+            let Some(downstream_kbps) = arguments
+                .next()
+                .and_then(|value| value.to_str()?.parse().ok())
+            else {
+                exit_with_usage("throttle-once requires an integer downstream rate");
+            };
+            let recovery = match (arguments.next(), arguments.next()) {
+                (None, None) => None,
+                (Some(rate), Some(seconds)) => {
+                    let Some(rate) = rate.to_str().and_then(|value| value.parse().ok()) else {
+                        exit_with_usage("throttle-once recovery rate must be an integer");
+                    };
+                    let Some(seconds) = seconds.to_str().and_then(|value| value.parse().ok())
+                    else {
+                        exit_with_usage("throttle-once recovery time must be integer seconds");
+                    };
+                    Some((rate, std::time::Duration::from_secs(seconds)))
+                }
+                _ => exit_with_usage(
+                    "throttle-once recovery requires both RECOVERY_KBPS and RECOVERY_AFTER_SECONDS",
+                ),
+            };
+            if let Err(error) =
+                network::throttle_once(&local_address, &destination, downstream_kbps, recovery)
+            {
+                eprintln!("throttle failed: {error}");
                 std::process::exit(1);
             }
             return;

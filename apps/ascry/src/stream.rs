@@ -644,6 +644,7 @@ pub fn benchmark(
     frame_count: u16,
     target_bitrate_kbps: u32,
     final_bitrate_kbps: Option<u32>,
+    adaptive: bool,
 ) -> Result<(), Box<dyn Error>> {
     if frame_count == 0 {
         return Err("stream benchmark frame count must be greater than zero".into());
@@ -658,6 +659,7 @@ pub fn benchmark(
         println!("final_bitrate_kbps={final_bitrate_kbps}");
     }
     let mut decoder = media_decoder(selection.mode)?;
+    let mut delivery = CadenceController::new(selection.maximum_fps);
     let mut request = Vec::new();
     let mut round_trip = Vec::with_capacity(usize::from(frame_count));
     let mut receive_wait = Vec::with_capacity(usize::from(frame_count));
@@ -669,6 +671,7 @@ pub fn benchmark(
     let mut second_half_payload_megabits = 0.0;
     let started = Instant::now();
     let request_depth = u16::try_from(frame_request_depth(selection.mode))?;
+    let mut adaptation_warmup = if adaptive { request_depth } else { 0 };
     let mut outstanding = std::collections::VecDeque::with_capacity(usize::from(request_depth));
     let mut requests_sent = 0_u16;
     let split_frame = frame_count / 2;
@@ -679,12 +682,20 @@ pub fn benchmark(
             target_bitrate_kbps
         }
     };
+    let request_targets = |request_index: u16, delivery: &CadenceController| {
+        if adaptive {
+            (delivery.target_fps(), delivery.target_bitrate_bps() / 1_000)
+        } else {
+            (selection.maximum_fps, request_bitrate(request_index))
+        }
+    };
     while requests_sent < frame_count.min(request_depth) {
         request.clear();
+        let (target_fps, target_bitrate_kbps) = request_targets(requests_sent, &delivery);
         write_frame_request(
             FrameRequest {
-                target_fps: selection.maximum_fps,
-                target_bitrate_kbps: request_bitrate(requests_sent),
+                target_fps,
+                target_bitrate_kbps,
             },
             &mut request,
         )?;
@@ -724,6 +735,24 @@ pub fn benchmark(
             .into());
         }
         decode.push(decode_started.elapsed());
+        let changed = header.payload_length > 0;
+        if adaptation_warmup > 0 {
+            adaptation_warmup -= 1;
+        } else if adaptive
+            && delivery.observe(DeliverySample {
+                request_to_render: requested_at.elapsed(),
+                request_depth: u8::try_from(request_depth)?,
+                payload_bytes: header.payload_length,
+                changed,
+            })
+        {
+            adaptation_warmup = request_depth;
+            println!(
+                "adapted_target_fps={} adapted_target_bitrate_kbps={}",
+                delivery.target_fps(),
+                delivery.target_bitrate_bps() / 1_000
+            );
+        }
         capture.push(Duration::from_micros(u64::from(header.capture_micros)));
         encode.push(Duration::from_micros(u64::from(header.encode_micros)));
         let frame_megabits = f64::from(header.payload_length) * 8.0 / 1_000_000.0;
@@ -735,10 +764,11 @@ pub fn benchmark(
         }
         if requests_sent < frame_count {
             request.clear();
+            let (target_fps, target_bitrate_kbps) = request_targets(requests_sent, &delivery);
             write_frame_request(
                 FrameRequest {
-                    target_fps: selection.maximum_fps,
-                    target_bitrate_kbps: request_bitrate(requests_sent),
+                    target_fps,
+                    target_bitrate_kbps,
                 },
                 &mut request,
             )?;
@@ -776,6 +806,13 @@ pub fn benchmark(
         println!(
             "second_payload_kbits_per_frame: {:.2}",
             second_half_payload_megabits * 1_000.0 / f64::from(second_frames)
+        );
+    }
+    if adaptive {
+        println!("final_target_fps: {}", delivery.target_fps());
+        println!(
+            "final_target_bitrate_kbps: {}",
+            delivery.target_bitrate_bps() / 1_000
         );
     }
     Ok(())
@@ -1044,6 +1081,7 @@ fn view_attempt(
             payload_bytes: header.payload_length,
             changed,
         }) {
+            adaptation_warmup = request_depth;
             println!(
                 "adapted_target_fps={} adapted_target_bitrate_kbps={}",
                 cadence.target_fps(),

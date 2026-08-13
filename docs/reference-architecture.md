@@ -119,10 +119,15 @@ and payload presence into bounded cadence and bitrate targets. Every protocol-v4
 frame request carries a validated 2–240 fps ceiling and 250–100,000 kbit/s
 target; the host applies its own cadence and 20,000 kbit/s ceilings. Sustained
 slow changed frames reduce both targets multiplicatively to 2 fps/500 kbit/s
-floors, while responsive delivery recovers them additively. This depends on
-neither transport nor codecs. Adaptive QOI ignores the video bitrate. Hardware
-H.264 updates its running rate control, while the software fallback recreates
-an encoder and emits a new random-access stream.
+floors, while responsive delivery recovers them additively. For video, confirmed
+congestion lowers bitrate before cadence unless delay is severe; recovery raises
+bitrate before cadence. After any target change, one bounded request window is
+excluded so already-queued frames from the old setting cannot cause a cascade.
+Thresholds are relative to the requested frame interval rather than fixed
+millisecond floors. This depends on neither transport nor codecs. Adaptive QOI
+ignores the video bitrate. Hardware H.264 updates its running rate control,
+while the software fallback recreates an encoder and emits a new random-access
+stream.
 
 Request depth is codec-sensitive. Adaptive QOI permits exactly one outstanding
 frame, preserving minimum latency and memory on constrained links. H.264 permits

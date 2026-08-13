@@ -334,6 +334,20 @@ the actual encrypted codec path reproducible at a constrained target:
 ascry stream-benchmark CLIENT_KEY HOST_PUBLIC_KEY HOST:4949 120 500
 ```
 
+For a reproducible constrained-link check without privileged traffic shaping,
+run the loopback-only one-session proxy and the production-policy benchmark in
+separate terminals:
+
+```sh
+ascry throttle-once 127.0.0.1:4952 HOST:4949 2000
+ascry stream-adaptation-benchmark CLIENT_KEY HOST_PUBLIC_KEY 127.0.0.1:4952 300
+```
+
+The proxy treats the Noise session as opaque bytes and limits only downstream
+throughput; endpoint authentication and encryption remain end to end. Append
+`20000 8` to the proxy command to raise the limit to 20 Mbit/s after eight
+seconds and exercise recovery in the same session.
+
 Windows GPU diagnostics must execute in the logged-in graphical session, not
 through an SSH service session. Temporarily add
 `startup_capture_conversion_frames = 120` to `host.conf` and restart the

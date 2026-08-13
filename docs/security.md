@@ -90,6 +90,11 @@ requests and then injected a normalized center pointer event. The interactive
 host observed `(960,540)` with `video_requests_in_flight=2`, proving concurrent
 control consumption without changing the authorization boundary.
 
+The constrained-link diagnostic binds only to a loopback address, accepts one
+connection, and proxies opaque TCP bytes. It terminates neither Noise nor Ascry
+authorization, so it cannot read screen/input messages or become an alternate
+remote-access listener.
+
 An invitation is a short-lived bearer credential. Anyone who obtains it before
 the owner uses it can consume the single attempt and enroll their own key, so it
 must travel through an existing private channel such as local transfer, SSH, or

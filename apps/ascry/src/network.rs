@@ -1,12 +1,13 @@
 use std::error::Error;
 use std::io;
-use std::net::{SocketAddr, TcpStream, ToSocketAddrs as _};
+use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream, ToSocketAddrs as _};
 use std::path::Path;
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::thread;
 use std::time::Duration;
 
 const CONNECT_ATTEMPT_TIMEOUT: Duration = Duration::from_secs(3);
+const THROTTLE_BUFFER_BYTES: usize = 4 * 1024;
 
 pub struct SshTunnel {
     supervisor: Child,
@@ -145,6 +146,100 @@ pub fn connect(address: &str) -> Result<TcpStream, Box<dyn Error>> {
         .map_err(|error| format!("could not reach {address}: {error}").into())
 }
 
+/// Proxies one opaque TCP connection while limiting host-to-client throughput.
+///
+/// The listener is restricted to loopback because this is a reproducible
+/// diagnostic, not another remotely reachable Ascry service. Encryption and
+/// authentication remain end to end between the original peers.
+pub fn throttle_once(
+    local_address: &str,
+    destination: &str,
+    downstream_kbps: u32,
+    recovery: Option<(u32, Duration)>,
+) -> Result<(), Box<dyn Error>> {
+    validate_tunnel_listener(local_address)?;
+    if !(64..=1_000_000).contains(&downstream_kbps) {
+        return Err("throttle rate must be between 64 and 1000000 kbit/s".into());
+    }
+    if let Some((recovery_kbps, after)) = recovery
+        && (!(64..=1_000_000).contains(&recovery_kbps) || after.is_zero())
+    {
+        return Err("recovery throttle rate or switch time is outside supported bounds".into());
+    }
+    let listener = TcpListener::bind(local_address)?;
+    println!(
+        "throttle listening on {local_address} for one connection to {destination} at {downstream_kbps} kbit/s downstream"
+    );
+    let (mut client, _) = listener.accept()?;
+    let mut host = connect(destination)?;
+    client.set_nodelay(true)?;
+    host.set_nodelay(true)?;
+
+    let mut upstream_client = client.try_clone()?;
+    let mut upstream_host = host.try_clone()?;
+    let upstream = thread::spawn(move || {
+        let result = io::copy(&mut upstream_client, &mut upstream_host);
+        let _ = upstream_host.shutdown(Shutdown::Write);
+        result
+    });
+    let downstream_result = copy_at_rate(&mut host, &mut client, downstream_kbps, recovery);
+    let _ = client.shutdown(Shutdown::Write);
+    if downstream_result.is_err() {
+        let _ = client.shutdown(Shutdown::Both);
+        let _ = host.shutdown(Shutdown::Both);
+    }
+    let upstream_result = upstream
+        .join()
+        .map_err(|_| "throttle upstream worker panicked")?;
+    downstream_result?;
+    upstream_result?;
+    Ok(())
+}
+
+#[allow(
+    clippy::cast_precision_loss,
+    reason = "rate scheduling loses only sub-nanosecond precision at impractical byte counts"
+)]
+fn copy_at_rate(
+    reader: &mut impl io::Read,
+    writer: &mut impl io::Write,
+    rate_kbps: u32,
+    recovery: Option<(u32, Duration)>,
+) -> io::Result<u64> {
+    let started = std::time::Instant::now();
+    let mut segment_started = started;
+    let mut segment_bytes = 0_u64;
+    let mut active_rate_kbps = rate_kbps;
+    let mut recovery = recovery;
+    let mut transferred = 0_u64;
+    let mut buffer = [0_u8; THROTTLE_BUFFER_BYTES];
+    loop {
+        let length = reader.read(&mut buffer)?;
+        if length == 0 {
+            return Ok(transferred);
+        }
+        if let Some((recovery_kbps, after)) = recovery
+            && started.elapsed() >= after
+        {
+            active_rate_kbps = recovery_kbps;
+            segment_started = std::time::Instant::now();
+            segment_bytes = 0;
+            recovery = None;
+            println!("throttle downstream changed to {recovery_kbps} kbit/s");
+        }
+        writer.write_all(&buffer[..length])?;
+        writer.flush()?;
+        transferred = transferred.saturating_add(u64::try_from(length).unwrap_or(u64::MAX));
+        segment_bytes = segment_bytes.saturating_add(u64::try_from(length).unwrap_or(u64::MAX));
+        let scheduled = Duration::from_secs_f64(
+            segment_bytes as f64 * 8.0 / (f64::from(active_rate_kbps) * 1_000.0),
+        );
+        if let Some(remaining) = scheduled.checked_sub(segment_started.elapsed()) {
+            thread::sleep(remaining);
+        }
+    }
+}
+
 fn connect_resolved(addresses: &[SocketAddr], timeout: Duration) -> io::Result<TcpStream> {
     let mut last_error = None;
     for address in addresses {
@@ -167,10 +262,11 @@ fn connect_resolved(addresses: &[SocketAddr], timeout: Duration) -> io::Result<T
 
 #[cfg(test)]
 mod tests {
+    use std::io::Cursor;
     use std::net::{Ipv4Addr, SocketAddr, TcpListener};
     use std::time::Duration;
 
-    use super::{connect_resolved, validate_ssh_target, validate_tunnel_listener};
+    use super::{connect_resolved, copy_at_rate, validate_ssh_target, validate_tunnel_listener};
 
     #[test]
     fn falls_back_after_an_unreachable_resolved_address() {
@@ -196,6 +292,21 @@ mod tests {
         assert!(validate_tunnel_listener("0.0.0.0:4950").is_err());
         assert!(validate_ssh_target("owner@host").is_ok());
         assert!(validate_ssh_target("-oProxyCommand=bad").is_err());
+    }
+
+    #[test]
+    fn rate_limited_copy_preserves_bytes() {
+        let bytes = vec![0x5a; 8_192];
+        let mut output = Vec::new();
+        let copied = copy_at_rate(
+            &mut Cursor::new(&bytes),
+            &mut output,
+            1_000_000,
+            Some((500_000, Duration::from_nanos(1))),
+        )
+        .unwrap();
+        assert_eq!(copied, bytes.len() as u64);
+        assert_eq!(output, bytes);
     }
 
     fn unused_loopback_address() -> SocketAddr {
