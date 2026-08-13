@@ -20,6 +20,9 @@ not a claim that Ascry has received an independent security audit.
   direction has exactly one owner of its monotonically increasing Noise nonce.
   The host's video worker cannot create or bypass an input authority.
 - Decrypted application messages are limited to 64 MiB before allocation.
+- Protocol-v4 frame requests reject cadence outside 2–240 fps and bitrate
+  outside 250–100,000 kbit/s. The host independently clamps applied H.264
+  bitrate to 20,000 kbit/s.
 - Unix private-key files are created with mode `0600`, and in-memory identity
   values are zeroized when dropped.
 - The host binds to loopback by default. The current operating procedure uses

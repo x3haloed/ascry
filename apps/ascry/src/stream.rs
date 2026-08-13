@@ -32,6 +32,8 @@ use ascry_session::{SecureChannel, SecureSender, StaticIdentity};
 
 #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
 const SESSION_IO_TIMEOUT: Duration = Duration::from_secs(15);
+const DEFAULT_VIDEO_BITRATE_BPS: u32 = 20_000_000;
+const DEFAULT_VIDEO_BITRATE_KBPS: u32 = DEFAULT_VIDEO_BITRATE_BPS / 1_000;
 
 pub struct AuthorizedPeer<'a> {
     pub name: &'a str,
@@ -59,21 +61,34 @@ const fn frame_request_depth(mode: MediaMode) -> usize {
     }
 }
 
+fn host_target_bitrate_bps(requested_kbps: u32) -> u32 {
+    requested_kbps
+        .saturating_mul(1_000)
+        .min(DEFAULT_VIDEO_BITRATE_BPS)
+}
+
 trait HostVideoSource {
-    fn capture_encode(&mut self) -> Result<HostFrame, Box<dyn Error>>;
+    fn capture_encode(&mut self, target_bitrate_bps: u32) -> Result<HostFrame, Box<dyn Error>>;
     fn backend_name(&self) -> &'static str;
 }
 
 struct CpuVideoSource {
     capture: Box<dyn ascry_capture::CaptureSource>,
     encoder: Box<dyn ascry_media::VideoEncoder>,
+    mode: MediaMode,
+    bitrate: u32,
+    maximum_fps: u8,
 }
 
 impl HostVideoSource for CpuVideoSource {
-    fn capture_encode(&mut self) -> Result<HostFrame, Box<dyn Error>> {
+    fn capture_encode(&mut self, target_bitrate_bps: u32) -> Result<HostFrame, Box<dyn Error>> {
         let started = Instant::now();
         let frame = self.capture.capture()?;
         let captured = Instant::now();
+        if self.mode == MediaMode::H264 && self.bitrate != target_bitrate_bps {
+            self.encoder = Box::new(H264Encoder::new(target_bitrate_bps, self.maximum_fps)?);
+            self.bitrate = target_bitrate_bps;
+        }
         let width = frame.width;
         let height = frame.height;
         let update = self.encoder.encode(RawFrame {
@@ -100,13 +115,13 @@ impl HostVideoSource for CpuVideoSource {
 struct WindowsHardwareVideoSource {
     capture: Box<dyn ascry_capture::D3d11CaptureSource>,
     encoder: Option<crate::windows_h264::HardwareH264Encoder>,
-    bitrate: u32,
+    startup_bitrate: u32,
     maximum_fps: u8,
 }
 
 #[cfg(target_os = "windows")]
 impl HostVideoSource for WindowsHardwareVideoSource {
-    fn capture_encode(&mut self) -> Result<HostFrame, Box<dyn Error>> {
+    fn capture_encode(&mut self, target_bitrate_bps: u32) -> Result<HostFrame, Box<dyn Error>> {
         let started = Instant::now();
         let frame = self.capture.capture_d3d11()?;
         let captured = Instant::now();
@@ -114,10 +129,11 @@ impl HostVideoSource for WindowsHardwareVideoSource {
             Some(encoder) => encoder,
             slot @ None => slot.insert(crate::windows_h264::HardwareH264Encoder::new(
                 &frame,
-                self.bitrate,
+                self.startup_bitrate,
                 self.maximum_fps,
             )?),
         };
+        encoder.set_bitrate(target_bitrate_bps)?;
         let update = encoder.encode(&frame)?;
         let encoding_finished = Instant::now();
         Ok(HostFrame {
@@ -144,18 +160,21 @@ fn open_host_video_source(
         return Ok(Box::new(WindowsHardwareVideoSource {
             capture: ascry_capture::open_d3d11_physical_console()?,
             encoder: None,
-            bitrate: 20_000_000,
+            startup_bitrate: DEFAULT_VIDEO_BITRATE_BPS,
             maximum_fps,
         }));
     }
     let encoder: Box<dyn ascry_media::VideoEncoder> = match mode {
         MediaMode::AdaptiveQoi => Box::new(AdaptiveQoiEncoder::default()),
-        MediaMode::H264 => Box::new(H264Encoder::new(20_000_000, maximum_fps)?),
+        MediaMode::H264 => Box::new(H264Encoder::new(DEFAULT_VIDEO_BITRATE_BPS, maximum_fps)?),
         MediaMode::Hevc | MediaMode::Av1 => return Err("selected media is not implemented".into()),
     };
     Ok(Box::new(CpuVideoSource {
         capture: ascry_capture::open_physical_console(display)?,
         encoder,
+        mode,
+        bitrate: DEFAULT_VIDEO_BITRATE_BPS,
+        maximum_fps,
     }))
 }
 
@@ -381,7 +400,10 @@ fn produce_frames(
         }
         let frame_started = Instant::now();
         previous_frame_started = Some(frame_started);
-        let frame = video.capture_encode().map_err(|error| error.to_string())?;
+        let target_bitrate_bps = host_target_bitrate_bps(frame_request.target_bitrate_kbps);
+        let frame = video
+            .capture_encode(target_bitrate_bps)
+            .map_err(|error| error.to_string())?;
         let frame_width = frame.width;
         let frame_height = frame.height;
         let update = frame.update;
@@ -541,6 +563,7 @@ pub fn probe_pointer_during_video(
         write_frame_request(
             FrameRequest {
                 target_fps: selection.maximum_fps,
+                target_bitrate_kbps: DEFAULT_VIDEO_BITRATE_KBPS,
             },
             &mut message,
         )?;
@@ -619,6 +642,8 @@ pub fn benchmark(
     identity: &StaticIdentity,
     expected_host: &[u8; 32],
     frame_count: u16,
+    target_bitrate_kbps: u32,
+    final_bitrate_kbps: Option<u32>,
 ) -> Result<(), Box<dyn Error>> {
     if frame_count == 0 {
         return Err("stream benchmark frame count must be greater than zero".into());
@@ -628,6 +653,10 @@ pub fn benchmark(
     let mut channel = SecureChannel::connect(stream, identity)?;
     channel.require_remote(expected_host)?;
     let selection = negotiate_media(&mut channel, 60)?;
+    println!("target_bitrate_kbps={target_bitrate_kbps}");
+    if let Some(final_bitrate_kbps) = final_bitrate_kbps {
+        println!("final_bitrate_kbps={final_bitrate_kbps}");
+    }
     let mut decoder = media_decoder(selection.mode)?;
     let mut request = Vec::new();
     let mut round_trip = Vec::with_capacity(usize::from(frame_count));
@@ -636,15 +665,26 @@ pub fn benchmark(
     let mut capture = Vec::with_capacity(usize::from(frame_count));
     let mut encode = Vec::with_capacity(usize::from(frame_count));
     let mut payload_megabits = 0.0;
+    let mut first_half_payload_megabits = 0.0;
+    let mut second_half_payload_megabits = 0.0;
     let started = Instant::now();
     let request_depth = u16::try_from(frame_request_depth(selection.mode))?;
     let mut outstanding = std::collections::VecDeque::with_capacity(usize::from(request_depth));
     let mut requests_sent = 0_u16;
+    let split_frame = frame_count / 2;
+    let request_bitrate = |request_index: u16| {
+        if request_index >= split_frame {
+            final_bitrate_kbps.unwrap_or(target_bitrate_kbps)
+        } else {
+            target_bitrate_kbps
+        }
+    };
     while requests_sent < frame_count.min(request_depth) {
         request.clear();
         write_frame_request(
             FrameRequest {
                 target_fps: selection.maximum_fps,
+                target_bitrate_kbps: request_bitrate(requests_sent),
             },
             &mut request,
         )?;
@@ -686,12 +726,19 @@ pub fn benchmark(
         decode.push(decode_started.elapsed());
         capture.push(Duration::from_micros(u64::from(header.capture_micros)));
         encode.push(Duration::from_micros(u64::from(header.encode_micros)));
-        payload_megabits += f64::from(header.payload_length) * 8.0 / 1_000_000.0;
+        let frame_megabits = f64::from(header.payload_length) * 8.0 / 1_000_000.0;
+        payload_megabits += frame_megabits;
+        if frame_index < split_frame {
+            first_half_payload_megabits += frame_megabits;
+        } else {
+            second_half_payload_megabits += frame_megabits;
+        }
         if requests_sent < frame_count {
             request.clear();
             write_frame_request(
                 FrameRequest {
                     target_fps: selection.maximum_fps,
+                    target_bitrate_kbps: request_bitrate(requests_sent),
                 },
                 &mut request,
             )?;
@@ -719,6 +766,18 @@ pub fn benchmark(
         "bandwidth_mbps: {:.2}",
         payload_megabits / elapsed.as_secs_f64()
     );
+    if final_bitrate_kbps.is_some() {
+        let first_frames = split_frame.max(1);
+        let second_frames = frame_count.saturating_sub(split_frame).max(1);
+        println!(
+            "first_payload_kbits_per_frame: {:.2}",
+            first_half_payload_megabits * 1_000.0 / f64::from(first_frames)
+        );
+        println!(
+            "second_payload_kbits_per_frame: {:.2}",
+            second_half_payload_megabits * 1_000.0 / f64::from(second_frames)
+        );
+    }
     Ok(())
 }
 
@@ -869,7 +928,15 @@ fn view_attempt(
     channel.require_remote(expected_host)?;
     let selection = negotiate_media(&mut channel, 60)?;
     let mut frame_request = Vec::new();
-    let mut cadence = CadenceController::new(selection.maximum_fps);
+    let mut cadence = if selection.mode == MediaMode::H264 {
+        CadenceController::new(selection.maximum_fps)
+    } else {
+        CadenceController::with_bitrate(
+            selection.maximum_fps,
+            DEFAULT_VIDEO_BITRATE_BPS,
+            DEFAULT_VIDEO_BITRATE_BPS,
+        )
+    };
     let mut window: Option<Window> = None;
     let mut display_pixels = Vec::new();
     let mut interval_started = Instant::now();
@@ -889,6 +956,7 @@ fn view_attempt(
         write_frame_request(
             FrameRequest {
                 target_fps: cadence.target_fps(),
+                target_bitrate_kbps: cadence.target_bitrate_bps() / 1_000,
             },
             &mut frame_request,
         )?;
@@ -976,13 +1044,18 @@ fn view_attempt(
             payload_bytes: header.payload_length,
             changed,
         }) {
-            println!("adapted_target_fps={}", cadence.target_fps());
+            println!(
+                "adapted_target_fps={} adapted_target_bitrate_kbps={}",
+                cadence.target_fps(),
+                cadence.target_bitrate_bps() / 1_000
+            );
         }
 
         frame_request.clear();
         write_frame_request(
             FrameRequest {
                 target_fps: cadence.target_fps(),
+                target_bitrate_kbps: cadence.target_bitrate_bps() / 1_000,
             },
             &mut frame_request,
         )?;
@@ -1310,4 +1383,16 @@ pub fn view(
     _expected_host: &[u8; 32],
 ) -> Result<(), Box<dyn Error>> {
     Err("the viewer is not implemented on this platform".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::host_target_bitrate_bps;
+
+    #[test]
+    fn host_clamps_receiver_bitrate_without_raising_low_targets() {
+        assert_eq!(host_target_bitrate_bps(500), 500_000);
+        assert_eq!(host_target_bitrate_bps(20_000), 20_000_000);
+        assert_eq!(host_target_bitrate_bps(100_000), 20_000_000);
+    }
 }

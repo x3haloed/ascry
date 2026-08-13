@@ -305,6 +305,12 @@ portable software reference encoder. The authenticated client advertises both
 families and rejects any selection outside its offer. H.264 viewers keep at most
 two frame requests outstanding to overlap decode with host production, while
 Adaptive QOI retains one-request backpressure for constrained links.
+Protocol v4 frame requests also carry a receiver-selected bitrate from 250 to
+100,000 kbit/s. The current host clamps video to 20,000 kbit/s; the delivery
+controller halves both cadence and bitrate after sustained slow changed frames,
+never dropping below 2 fps or 500 kbit/s, and recovers each gradually. Windows
+applies bitrate changes to its running hardware transform. The portable H.264
+fallback starts a new random-access encoder stream when the target changes.
 
 After negotiation, the host separates the authenticated session's ordered
 Noise send and receive directions. Its receive loop can therefore apply input
@@ -320,6 +326,13 @@ ascry input-video-probe CLIENT_KEY HOST_PUBLIC_KEY HOST:4949 32768 32768
 The host's first pointer observation records `video_requests_in_flight`; a
 positive value proves input reached the physical console before the queued
 video work completed. This diagnostic moves the real pointer.
+
+`stream-benchmark` accepts optional frame-count and bitrate arguments, making
+the actual encrypted codec path reproducible at a constrained target:
+
+```sh
+ascry stream-benchmark CLIENT_KEY HOST_PUBLIC_KEY HOST:4949 120 500
+```
 
 Windows GPU diagnostics must execute in the logged-in graphical session, not
 through an SSH service session. Temporarily add

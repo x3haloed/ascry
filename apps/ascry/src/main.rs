@@ -537,7 +537,7 @@ fn main() {
         Some(command) if command == std::ffi::OsStr::new("stream-benchmark") => {
             let Some(identity_path) = arguments.next() else {
                 exit_with_usage(
-                    "stream-benchmark requires IDENTITY_PATH EXPECTED_HOST_KEY ADDRESS [FRAMES]",
+                    "stream-benchmark requires IDENTITY_PATH EXPECTED_HOST_KEY ADDRESS [FRAMES] [BITRATE_KBPS] [FINAL_BITRATE_KBPS]",
                 );
             };
             let Some(expected_host) = arguments.next().and_then(|value| value.into_string().ok())
@@ -551,9 +551,23 @@ fn main() {
                 .next()
                 .and_then(|value| value.to_str()?.parse().ok())
                 .unwrap_or(120);
+            let target_bitrate_kbps = arguments
+                .next()
+                .and_then(|value| value.to_str()?.parse().ok())
+                .unwrap_or(20_000);
+            let final_bitrate_kbps = arguments
+                .next()
+                .and_then(|value| value.to_str()?.parse().ok());
             let result = identity::load(Path::new(&identity_path)).and_then(|identity| {
                 let expected_host = identity::parse_public(&expected_host)?;
-                stream::benchmark(&address, &identity, &expected_host, frames)
+                stream::benchmark(
+                    &address,
+                    &identity,
+                    &expected_host,
+                    frames,
+                    target_bitrate_kbps,
+                    final_bitrate_kbps,
+                )
             });
             if let Err(error) = result {
                 eprintln!("stream benchmark failed: {error}");

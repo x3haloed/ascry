@@ -38,7 +38,7 @@ only schedules capture and presents explicit full/region updates. Native
 hardware codecs can therefore replace media representation without taking a
 dependency on the Noise session or minifb viewer.
 
-Every authenticated protocol-v3 session now begins with a receiver media offer
+Every authenticated protocol-v4 session begins with a receiver media offer
 and a host selection. The offer bounds resolution and cadence and independently
 advertises adaptive QOI, H.264, HEVC, and AV1 families. The host must select
 inside those bounds before it may accept frame or input traffic; invalid mode
@@ -114,11 +114,15 @@ activity, and encoder support. Both avoid treating one fixed bitrate as
 universally correct.
 
 Ascry's receiver-driven requests provide hard backpressure. The
-`ascry-adaptation` crate now turns observed request-to-render time, changed
-content, and payload presence into a bounded cadence ceiling carried by the
-versioned protocol; it depends on neither transport nor codecs. Codec quality
-and bitrate remain a separate future control dimension so a hardware video
-implementation can replace QOI without replacing link policy.
+`ascry-adaptation` crate turns observed request-to-render time, changed content,
+and payload presence into bounded cadence and bitrate targets. Every protocol-v4
+frame request carries a validated 2–240 fps ceiling and 250–100,000 kbit/s
+target; the host applies its own cadence and 20,000 kbit/s ceilings. Sustained
+slow changed frames reduce both targets multiplicatively to 2 fps/500 kbit/s
+floors, while responsive delivery recovers them additively. This depends on
+neither transport nor codecs. Adaptive QOI ignores the video bitrate. Hardware
+H.264 updates its running rate control, while the software fallback recreates
+an encoder and emits a new random-access stream.
 
 Request depth is codec-sensitive. Adaptive QOI permits exactly one outstanding
 frame, preserving minimum latency and memory on constrained links. H.264 permits

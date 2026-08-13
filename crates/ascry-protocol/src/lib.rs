@@ -3,12 +3,15 @@
 use std::io::{self, Read, Write};
 
 const MAGIC: [u8; 4] = *b"ASCR";
-const VERSION: u16 = 3;
+const VERSION: u16 = 4;
 const HEADER_LENGTH: usize = 32;
 const REQUEST_LENGTH: usize = 8;
+const FRAME_REQUEST_LENGTH: usize = 12;
 const INPUT_LENGTH: usize = 16;
 const MEDIA_NEGOTIATION_LENGTH: usize = 16;
 pub const MAX_PAYLOAD_LENGTH: u32 = 64 * 1024 * 1024;
+pub const MIN_VIDEO_BITRATE_KBPS: u32 = 250;
+pub const MAX_VIDEO_BITRATE_KBPS: u32 = 100_000;
 
 /// Top-level application message type.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -261,10 +264,11 @@ pub enum InputEvent {
     ReleaseAll,
 }
 
-/// Receiver-selected cadence ceiling for the next current frame.
+/// Receiver-selected cadence and bitrate ceilings for the next current frame.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct FrameRequest {
     pub target_fps: u8,
+    pub target_bitrate_kbps: u32,
 }
 
 /// Writes one fixed-size input message.
@@ -362,11 +366,17 @@ pub fn write_frame_request(request: FrameRequest, mut writer: impl Write) -> io:
             "frame request target must be between 2 and 240 fps",
         ));
     }
-    let mut bytes = [0_u8; REQUEST_LENGTH];
+    if !(MIN_VIDEO_BITRATE_KBPS..=MAX_VIDEO_BITRATE_KBPS).contains(&request.target_bitrate_kbps) {
+        return Err(invalid_data(
+            "frame request bitrate is outside supported bounds",
+        ));
+    }
+    let mut bytes = [0_u8; FRAME_REQUEST_LENGTH];
     bytes[0..4].copy_from_slice(&MAGIC);
     bytes[4..6].copy_from_slice(&VERSION.to_be_bytes());
     bytes[6] = 2; // Frame request.
     bytes[7] = request.target_fps;
+    bytes[8..12].copy_from_slice(&request.target_bitrate_kbps.to_be_bytes());
     writer.write_all(&bytes)
 }
 
@@ -376,17 +386,21 @@ pub fn write_frame_request(request: FrameRequest, mut writer: impl Write) -> io:
 ///
 /// Returns an I/O error for truncated or unsupported input.
 pub fn read_frame_request(mut reader: impl Read) -> io::Result<FrameRequest> {
-    let mut bytes = [0_u8; REQUEST_LENGTH];
+    let mut bytes = [0_u8; FRAME_REQUEST_LENGTH];
     reader.read_exact(&mut bytes)?;
     if bytes[0..4] != MAGIC
         || u16::from_be_bytes([bytes[4], bytes[5]]) != VERSION
         || bytes[6] != 2
         || !(2..=240).contains(&bytes[7])
+        || !(MIN_VIDEO_BITRATE_KBPS..=MAX_VIDEO_BITRATE_KBPS).contains(&u32::from_be_bytes([
+            bytes[8], bytes[9], bytes[10], bytes[11],
+        ]))
     {
         return Err(invalid_data("invalid Ascry frame request"));
     }
     Ok(FrameRequest {
         target_fps: bytes[7],
+        target_bitrate_kbps: u32::from_be_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]),
     })
 }
 
@@ -486,21 +500,51 @@ fn invalid_data(message: &'static str) -> io::Error {
 #[cfg(test)]
 mod tests {
     use super::{
-        Codec, FrameHeader, FrameRequest, InputEvent, MAX_PAYLOAD_LENGTH, MediaMode, MediaOffer,
-        MediaSelection, MessageType, PointerButton, message_type, read_disconnect,
-        read_frame_request, read_input_event, read_media_offer, read_media_selection,
-        write_disconnect, write_frame_request, write_input_event, write_media_offer,
-        write_media_selection,
+        Codec, FrameHeader, FrameRequest, InputEvent, MAX_PAYLOAD_LENGTH, MAX_VIDEO_BITRATE_KBPS,
+        MIN_VIDEO_BITRATE_KBPS, MediaMode, MediaOffer, MediaSelection, MessageType, PointerButton,
+        message_type, read_disconnect, read_frame_request, read_input_event, read_media_offer,
+        read_media_selection, write_disconnect, write_frame_request, write_input_event,
+        write_media_offer, write_media_selection,
     };
 
     #[test]
     fn frame_request_round_trips() {
         let mut wire = Vec::new();
-        write_frame_request(FrameRequest { target_fps: 24 }, &mut wire).unwrap();
+        write_frame_request(
+            FrameRequest {
+                target_fps: 24,
+                target_bitrate_kbps: 8_000,
+            },
+            &mut wire,
+        )
+        .unwrap();
         assert_eq!(message_type(&wire).unwrap(), MessageType::FrameRequest);
         assert_eq!(
             read_frame_request(wire.as_slice()).unwrap(),
-            FrameRequest { target_fps: 24 }
+            FrameRequest {
+                target_fps: 24,
+                target_bitrate_kbps: 8_000,
+            }
+        );
+        assert!(
+            write_frame_request(
+                FrameRequest {
+                    target_fps: 24,
+                    target_bitrate_kbps: MIN_VIDEO_BITRATE_KBPS - 1,
+                },
+                Vec::new(),
+            )
+            .is_err()
+        );
+        assert!(
+            write_frame_request(
+                FrameRequest {
+                    target_fps: 24,
+                    target_bitrate_kbps: MAX_VIDEO_BITRATE_KBPS + 1,
+                },
+                Vec::new(),
+            )
+            .is_err()
         );
     }
 

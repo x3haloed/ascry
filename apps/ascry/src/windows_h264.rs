@@ -22,13 +22,13 @@ use windows::Win32::Graphics::Direct3D11::{
 };
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_NV12, DXGI_RATIONAL, DXGI_SAMPLE_DESC};
 use windows::Win32::Media::MediaFoundation::{
-    CODECAPI_AVEncMPVGOPSize, CODECAPI_AVEncVideoForceKeyFrame, ICodecAPI, IMFActivate,
-    IMFMediaEventGenerator, IMFTransform, MEDIA_EVENT_GENERATOR_GET_EVENT_FLAGS,
-    METransformHaveOutput, METransformNeedInput, MF_MT_AVG_BITRATE, MF_MT_FRAME_RATE,
-    MF_MT_FRAME_SIZE, MF_MT_INTERLACE_MODE, MF_MT_MAJOR_TYPE, MF_MT_MPEG2_PROFILE,
-    MF_MT_PIXEL_ASPECT_RATIO, MF_MT_SUBTYPE, MF_TRANSFORM_ASYNC_UNLOCK, MF_VERSION,
-    MFCreateDXGIDeviceManager, MFCreateDXGISurfaceBuffer, MFCreateMediaType, MFCreateMemoryBuffer,
-    MFCreateSample, MFMediaType_Video, MFSTARTUP_FULL, MFShutdown, MFStartup,
+    CODECAPI_AVEncCommonMeanBitRate, CODECAPI_AVEncMPVGOPSize, CODECAPI_AVEncVideoForceKeyFrame,
+    ICodecAPI, IMFActivate, IMFMediaEventGenerator, IMFTransform,
+    MEDIA_EVENT_GENERATOR_GET_EVENT_FLAGS, METransformHaveOutput, METransformNeedInput,
+    MF_MT_AVG_BITRATE, MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE, MF_MT_INTERLACE_MODE, MF_MT_MAJOR_TYPE,
+    MF_MT_MPEG2_PROFILE, MF_MT_PIXEL_ASPECT_RATIO, MF_MT_SUBTYPE, MF_TRANSFORM_ASYNC_UNLOCK,
+    MF_VERSION, MFCreateDXGIDeviceManager, MFCreateDXGISurfaceBuffer, MFCreateMediaType,
+    MFCreateMemoryBuffer, MFCreateSample, MFMediaType_Video, MFSTARTUP_FULL, MFShutdown, MFStartup,
     MFT_CATEGORY_VIDEO_ENCODER, MFT_ENUM_FLAG_HARDWARE, MFT_ENUM_FLAG_SORTANDFILTER,
     MFT_MESSAGE_COMMAND_FLUSH, MFT_MESSAGE_NOTIFY_BEGIN_STREAMING,
     MFT_MESSAGE_NOTIFY_END_OF_STREAM, MFT_MESSAGE_NOTIFY_START_OF_STREAM,
@@ -49,6 +49,7 @@ pub struct HardwareH264Encoder {
     events: IMFMediaEventGenerator,
     output_stream: MFT_OUTPUT_STREAM_INFO,
     sample_duration: i64,
+    bitrate: u32,
     frame_index: i64,
     needs_keyframe: bool,
     startup_attempt_limit: u16,
@@ -137,6 +138,7 @@ impl HardwareH264Encoder {
             events,
             output_stream,
             sample_duration: 10_000_000_i64 / i64::from(maximum_fps),
+            bitrate,
             frame_index: 0,
             needs_keyframe: true,
             startup_attempt_limit: u16::from(maximum_fps) * 3,
@@ -161,6 +163,20 @@ impl HardwareH264Encoder {
             }
             Err("hardware encoder did not produce a random-access frame at session start".into())
         }
+    }
+
+    pub fn set_bitrate(&mut self, bitrate: u32) -> Result<(), Box<dyn Error>> {
+        if bitrate == 0 {
+            return Err("hardware H.264 bitrate must be nonzero".into());
+        }
+        if bitrate == self.bitrate {
+            return Ok(());
+        }
+        unsafe {
+            set_codec_u32(&self.transform, CODECAPI_AVEncCommonMeanBitRate, bitrate)?;
+        }
+        self.bitrate = bitrate;
+        Ok(())
     }
 
     unsafe fn encode_one(&mut self, frame: &D3d11CaptureFrame) -> Result<Vec<u8>, Box<dyn Error>> {

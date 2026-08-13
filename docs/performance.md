@@ -72,7 +72,8 @@ all 30 frames. Median hardware encode was 5.55–5.85 ms and p95 was
 current 30 fps receiver-paced transport, with 0.02/0.17 ms capture p50/p95,
 5.64/8.38 ms encode, 25.10/50.20 ms request-to-receive, and 16.15 Mbit/s. The
 encoder is comfortably inside a 1080p60 compute budget, while transport cadence
-and the current high fixed bitrate remain the next performance/adaptation work.
+and the then-fixed high bitrate identified the next performance/adaptation work,
+addressed by the later concurrency and protocol-v4 measurements below.
 The installed host was restored to Adaptive QOI after the bounded experiment;
 a 30-frame confirmation delivered 26.66 fps and 1.19 Mbit/s on the mostly
 static console.
@@ -122,6 +123,37 @@ portable decode 7.08/8.54 ms p50/p95 at 28.23 Mbit/s. This is higher than the
 two-request ceiling. After restoring the normal 30 fps Adaptive QOI
 configuration, a 120-frame confirmation delivered 26.36 fps with
 34.49/49.57 ms request-to-receive and 0.31 Mbit/s on the mostly static console.
+
+### Receiver-controlled H.264 bitrate
+
+Protocol v4 adds a validated bitrate target to the existing receiver-paced
+frame request. The host clamps requests to 20 Mbit/s; the adaptive controller
+uses multiplicative decrease and additive recovery between 0.5 and 20 Mbit/s
+alongside its cadence policy. The AMD Media Foundation transform accepted
+`CODECAPI_AVEncCommonMeanBitRate` changes after streaming had started, so the
+Windows path does not rebuild GPU capture, conversion, or encoder ownership.
+
+Authenticated 1920×1080 sessions against the same AC-powered Windows console
+demonstrated that the control affects actual encrypted wire output:
+
+| Requested target | Frames | Delivered | Wire rate | Encode p50/p95 | Decode p50/p95 |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 20,000 kbit/s | 60 | 33.66 fps | 22.44 Mbit/s | 5.67/6.80 ms | 7.43/10.09 ms |
+| 2,000 kbit/s | 60 | 42.15 fps | 2.81 Mbit/s | 5.54/6.28 ms | 6.71/8.79 ms |
+| 500 kbit/s | 120 | 48.21 fps | 0.81 Mbit/s | 5.57/7.95 ms | 6.05/8.51 ms |
+
+The short sessions include random-access priming, so wire rates exceed the
+steady-state target and are not visual-quality scores. They establish an
+order-of-magnitude controllable range without sacrificing the hardware path.
+Real impaired-link viewing remains the acceptance test for tuning the current
+latency thresholds and 500 kbit/s floor.
+
+A single 120-frame diagnostic then requested 20,000 kbit/s for frames 0–59 and
+500 kbit/s for frames 60–119. It completed without reconnecting or resetting
+the decoder at 45.00 fps; encoded payload fell from 666.72 to 16.71 kbit/frame
+between halves. Encode remained 5.59/6.85 ms and decode 6.09/7.63 ms p50/p95.
+This proves the running AMD transform accepts a consequential mid-stream rate
+change while preserving the negotiated H.264 stream.
 
 ## 2026-08-13: deterministic full-motion compatibility-codec baseline
 
