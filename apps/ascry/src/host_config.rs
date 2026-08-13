@@ -71,7 +71,7 @@ fn parse(contents: &str, base: &Path) -> Result<HostConfig, Box<dyn Error>> {
     let mut target_fps = 30;
     let mut display = None;
     for (index, raw_line) in contents.lines().enumerate() {
-        let line = raw_line.trim();
+        let line = raw_line.strip_prefix('\u{feff}').unwrap_or(raw_line).trim();
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
@@ -165,6 +165,17 @@ mod tests {
     fn rejects_unknown_keys_and_missing_authorization() {
         assert!(parse("identity=host.key\nunknown=true", Path::new(".")).is_err());
         assert!(parse("identity=host.key", Path::new(".")).is_err());
+    }
+
+    #[test]
+    fn accepts_a_utf8_byte_order_mark_written_by_windows_tools() {
+        let key = "11".repeat(32);
+        let config = parse(
+            &format!("\u{feff}identity=host.key\nauthorized_client=owner {key}"),
+            Path::new("."),
+        )
+        .unwrap();
+        assert_eq!(config.authorized_clients[0].name, "owner");
     }
 
     #[test]

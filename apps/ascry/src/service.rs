@@ -58,12 +58,12 @@ pub fn install(config_path: &Path) -> Result<(), Box<dyn Error>> {
             let app_data =
                 PathBuf::from(std::env::var_os("APPDATA").ok_or("APPDATA is not available")?);
             let username = std::env::var("USERNAME").map_err(|_| "USERNAME is not available")?;
-            let principal = match std::env::var("USERDOMAIN") {
-                Ok(domain) if !domain.is_empty() => format!(r"{domain}\{username}"),
+            let principal = match std::env::var("COMPUTERNAME") {
+                Ok(computer) if !computer.is_empty() => format!(r"{computer}\{username}"),
                 _ => username,
             };
-            let binary = local_app_data.join("Ascry/ascry.exe");
-            let service = app_data.join("Ascry/AscryHost.xml");
+            let binary = local_app_data.join("Ascry").join("ascry.exe");
+            let service = app_data.join("Ascry").join("AscryHost.xml");
             let contents = render_task_scheduler(&binary, &config_path, &principal)?;
             let activation = format!(
                 "Run: schtasks /Create /TN AscryHost /XML \"{}\"",
@@ -155,16 +155,22 @@ fn render_task_scheduler(
     config: &Path,
     principal: &str,
 ) -> Result<String, Box<dyn Error>> {
-    let binary = xml_escape(path_text(binary)?)?;
+    let binary = xml_escape(windows_task_path(binary)?)?;
     let principal = xml_escape(principal)?;
-    let config = path_text(config)?;
+    let config = windows_task_path(config)?;
     if config.contains(['\n', '\r', '"']) {
         return Err("the Windows host config path cannot contain newlines or quotes".into());
     }
     let arguments = xml_escape(&format!("serve-config \"{config}\""))?;
     Ok(format!(
-        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<Task version=\"1.4\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">\n  <Triggers><LogonTrigger><Enabled>true</Enabled></LogonTrigger></Triggers>\n  <Principals><Principal id=\"Author\"><UserId>{principal}</UserId><LogonType>InteractiveToken</LogonType><RunLevel>LeastPrivilege</RunLevel></Principal></Principals>\n  <Settings>\n    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>\n    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>\n    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>\n    <AllowHardTerminate>true</AllowHardTerminate>\n    <StartWhenAvailable>true</StartWhenAvailable>\n    <RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable>\n    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>\n    <RestartOnFailure><Interval>PT1M</Interval><Count>999</Count></RestartOnFailure>\n  </Settings>\n  <Actions Context=\"Author\"><Exec><Command>{binary}</Command><Arguments>{arguments}</Arguments></Exec></Actions>\n</Task>\n"
+        "<?xml version=\"1.0\"?>\n<Task version=\"1.4\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">\n  <Triggers><LogonTrigger><Enabled>true</Enabled></LogonTrigger></Triggers>\n  <Principals><Principal id=\"Author\"><UserId>{principal}</UserId><LogonType>InteractiveToken</LogonType><RunLevel>LeastPrivilege</RunLevel></Principal></Principals>\n  <Settings>\n    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>\n    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>\n    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>\n    <AllowHardTerminate>true</AllowHardTerminate>\n    <StartWhenAvailable>true</StartWhenAvailable>\n    <RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable>\n    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>\n    <RestartOnFailure><Interval>PT1M</Interval><Count>999</Count></RestartOnFailure>\n  </Settings>\n  <Actions Context=\"Author\"><Exec><Command>{binary}</Command><Arguments>{arguments}</Arguments></Exec></Actions>\n</Task>\n"
     ))
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn windows_task_path(path: &Path) -> Result<&str, Box<dyn Error>> {
+    let path = path_text(path)?;
+    Ok(path.strip_prefix(r"\\?\").unwrap_or(path))
 }
 
 #[cfg(test)]
@@ -192,10 +198,12 @@ mod tests {
     fn windows_task_runs_in_the_interactive_session_without_elevation() {
         let task = render_task_scheduler(
             Path::new(r"C:\Users\Owner Name\AppData\Local\Ascry\ascry.exe"),
-            Path::new(r"C:\Users\Owner Name\Ascry & private\host.conf"),
+            Path::new(r"\\?\C:\Users\Owner Name\Ascry & private\host.conf"),
             r"DESKTOP-ONE\Owner Name",
         )
         .unwrap();
+        assert!(task.starts_with("<?xml version=\"1.0\"?>"));
+        assert!(!task.contains(r"\\?\"));
         assert!(task.contains(r"<UserId>DESKTOP-ONE\Owner Name</UserId>"));
         assert!(task.contains("<LogonType>InteractiveToken</LogonType>"));
         assert!(task.contains("<RunLevel>LeastPrivilege</RunLevel>"));

@@ -23,6 +23,12 @@ cargo build --release --locked --bin ascry
 cargo run --release --locked --bin ascry
 ```
 
+On a Windows development machine where the C++ workload is installed at
+`C:\BuildTools`, `packaging\windows\build-msvc.cmd` enters the x64 developer
+environment and performs the native test, strict-lint, and optimized-build
+sequence. `packaging\windows\install-msvc-build-tools.ps1` installs that
+prerequisite from Microsoft's signed bootstrapper when run as administrator.
+
 The repository pins the Rust channel in `rust-toolchain.toml` and dependency
 resolution in `Cargo.lock`. Platform signing, notarization, installer creation,
 and long-term release retention remain alpha distribution work.
