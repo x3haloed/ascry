@@ -14,6 +14,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use crate::{CaptureSource, Frame};
 
+mod dxgi;
+
 struct ScreenDc(HDC);
 
 impl Drop for ScreenDc {
@@ -66,6 +68,13 @@ pub(super) fn open(display: Option<&str>) -> Result<Box<dyn CaptureSource>, Box<
     if display.is_some() {
         return Err("named displays are not implemented by the Windows capture backend".into());
     }
+    if let Ok(capture) = dxgi::DxgiCapture::open() {
+        return Ok(Box::new(capture));
+    }
+    open_gdi()
+}
+
+fn open_gdi() -> Result<Box<dyn CaptureSource>, Box<dyn Error>> {
     unsafe {
         let origin_x = GetSystemMetrics(SM_XVIRTUALSCREEN);
         let origin_y = GetSystemMetrics(SM_YVIRTUALSCREEN);

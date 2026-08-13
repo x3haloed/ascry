@@ -54,6 +54,35 @@ Windows. Safe authenticated key probes from macOS then produced
 same selection and a graceful disconnect. This proves the negotiation boundary
 on both deployed host platforms before a hardware codec occupies it.
 
+### Reusable capture and Windows Desktop Duplication follow-up
+
+The host now opens one long-lived capture source per authenticated session.
+`stream-benchmark` requests and decodes a fixed frame count without a visible
+viewer, reporting host capture/encode and request-to-receive percentiles through
+the real encrypted path. On the static Debian console, retaining the X11
+connection measured 52.81 capture-only fps versus the earlier 52.22 fps, showing
+that X11 connection setup was not a material bottleneck.
+
+On Windows, a 120-frame authenticated benchmark compared the retained GDI
+fallback with DXGI Desktop Duplication at 1280×720. The handheld was running on
+battery and thermally throttled during these measurements. They isolate relative
+software-path behavior on that machine, but do not characterize its AMD GPU's
+performance ceiling and must not be used as an AC-powered Moonlight comparison:
+
+| Backend | Delivered | Capture p50 / p95 | Encode p50 / p95 | Receive p50 / p95 |
+| --- | ---: | ---: | ---: | ---: |
+| Retained GDI | 25.06 fps | 17.79 / 34.03 ms | 0.65 / 3.30 ms | 35.55 / 56.15 ms |
+| DXGI, 16 ms acquisition wait | 23.03 fps | 18.06 / 33.00 ms | 1.43 / 5.59 ms | 37.26 / 56.97 ms |
+| DXGI, nonblocking after first frame | 27.24 fps | 1.60 / 7.87 ms | 1.44 / 6.07 ms | 34.16 / 43.77 ms |
+
+The first DXGI result falsified the assumption that selecting Desktop
+Duplication alone would lower capture latency. The follow-up isolated frame
+acquisition waiting as the dominant tail. Nonblocking polling resolved it and
+left GPU-to-CPU staging, BGRA conversion, and owned RGB cloning visible as the
+remaining compatibility costs. Direct D3D11-texture input to the hardware video
+encoder is therefore required; optimizing the readback path cannot establish
+the intended performance ceiling.
+
 ## 2026-08-13: Linux X11 host to macOS viewer
 
 ### Environment

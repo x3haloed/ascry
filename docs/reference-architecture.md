@@ -50,12 +50,20 @@ fallback.
 
 ### Windows compatibility path
 
-The first Windows host backend uses the documented GDI desktop-capture path:
+The Windows compatibility fallback uses the documented GDI desktop-capture path:
 `BitBlt` copies the virtual desktop, including layered windows via `CAPTUREBLT`,
 into a top-down 32-bit DIB. This is an intentionally broad compatibility
-fallback analogous to X11 `GetImage`, not the high-performance design. Desktop
-Duplication or Windows Graphics Capture can later implement the same capture
-boundary and provide GPU surfaces and dirty metadata.
+fallback analogous to X11 `GetImage`.
+
+The preferred Windows source now uses DXGI Desktop Duplication with a retained
+D3D11 device, duplication session, and staging texture; GDI is selected
+automatically when initialization is unavailable. After the initial frame,
+acquisition is nonblocking so an unchanged desktop reuses the latest pixels
+instead of spending most of a frame interval waiting for a new compositor
+update. The current common media representation still reads the texture back,
+converts BGRA to owned RGB, and clones unchanged frames. A hardware encoder
+must accept the retained D3D11 texture directly rather than treating this CPU
+readback as the high-performance endpoint.
 
 Input uses `SendInput` with USB HID usages mapped to Set 1 scan codes and
 normalized virtual-desktop pointer coordinates. Microsoft documents that
