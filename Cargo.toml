@@ -4,6 +4,7 @@ members = [
     "crates/ascry-capture",
     "crates/ascry-core",
     "crates/ascry-protocol",
+    "crates/ascry-session",
 ]
 resolver = "2"
 

@@ -1,6 +1,4 @@
 use std::error::Error;
-#[cfg(target_os = "macos")]
-use std::io::Read as _;
 use std::io::Write as _;
 use std::net::TcpListener;
 #[cfg(target_os = "macos")]
@@ -10,24 +8,32 @@ use std::time::{Duration, Instant};
 #[cfg(target_os = "macos")]
 use ascry_protocol::write_frame_request;
 use ascry_protocol::{Codec, FrameHeader, read_frame_request};
+use ascry_session::{SecureChannel, StaticIdentity};
 
-pub fn serve(bind_address: &str, target_fps: u32) -> Result<(), Box<dyn Error>> {
+pub fn serve(
+    bind_address: &str,
+    target_fps: u32,
+    identity: &StaticIdentity,
+    authorized_client: &[u8; 32],
+) -> Result<(), Box<dyn Error>> {
     if target_fps == 0 {
         return Err("target frame rate must be greater than zero".into());
     }
     let listener = TcpListener::bind(bind_address)?;
     println!("prototype host listening on {bind_address}");
-    println!("warning: this prototype stream is not authenticated; use an SSH tunnel");
-    let (mut client, peer) = listener.accept()?;
+    let (client, peer) = listener.accept()?;
     client.set_nodelay(true)?;
-    println!("viewer connected from {peer}");
+    let mut channel = SecureChannel::accept(client, identity)?;
+    channel.require_remote(authorized_client)?;
+    println!("authorized viewer connected from {peer}");
 
     let frame_interval = Duration::from_secs_f64(1.0 / f64::from(target_fps));
     let mut sequence = 0_u64;
     let mut previous_frame_started: Option<Instant> = None;
     let mut previous_frame: Option<(u16, u16, Vec<u8>)> = None;
     loop {
-        read_frame_request(&mut client)?;
+        let request = channel.receive()?;
+        read_frame_request(request.as_slice())?;
         if let Some(previous) = previous_frame_started {
             if let Some(remaining) = frame_interval.checked_sub(previous.elapsed()) {
                 std::thread::sleep(remaining);
@@ -55,9 +61,10 @@ pub fn serve(bind_address: &str, target_fps: u32) -> Result<(), Box<dyn Error>> 
             payload_length: u32::try_from(payload.len())?,
             codec: Codec::QoiRgb,
         };
-        header.write_to(&mut client)?;
-        client.write_all(&payload)?;
-        client.flush()?;
+        let mut response = Vec::with_capacity(32 + payload.len());
+        header.write_to(&mut response)?;
+        response.write_all(&payload)?;
+        channel.send(&response)?;
         previous_frame = Some((frame.width, frame.height, frame.rgb));
         sequence = sequence.wrapping_add(1);
     }
@@ -68,11 +75,19 @@ fn micros(duration: Duration) -> u32 {
 }
 
 #[cfg(target_os = "macos")]
-pub fn view(address: &str) -> Result<(), Box<dyn Error>> {
+pub fn view(
+    address: &str,
+    identity: &StaticIdentity,
+    expected_host: &[u8; 32],
+) -> Result<(), Box<dyn Error>> {
     use minifb::{Key, Window, WindowOptions};
 
-    let mut stream = TcpStream::connect(address)?;
+    let stream = TcpStream::connect(address)?;
     stream.set_nodelay(true)?;
+    let mut channel = SecureChannel::connect(stream, identity)?;
+    channel.require_remote(expected_host)?;
+    let mut frame_request = Vec::new();
+    write_frame_request(&mut frame_request)?;
     let mut window: Option<Window> = None;
     let mut display_pixels = Vec::new();
     let mut interval_started = Instant::now();
@@ -82,15 +97,19 @@ pub fn view(address: &str) -> Result<(), Box<dyn Error>> {
 
     loop {
         let requested_at = Instant::now();
-        write_frame_request(&mut stream)?;
-        let header = FrameHeader::read_from(&mut stream)?;
-        let mut payload = vec![0_u8; usize::try_from(header.payload_length)?];
-        stream.read_exact(&mut payload)?;
+        channel.send(&frame_request)?;
+        let response = channel.receive()?;
+        let mut response = response.as_slice();
+        let header = FrameHeader::read_from(&mut response)?;
+        if response.len() != usize::try_from(header.payload_length)? {
+            return Err("frame response does not match its declared payload length".into());
+        }
+        let payload = response;
         let rgb = if payload.is_empty() {
             None
         } else {
             interval_updates += 1;
-            Some(qoi::decode_to_vec(&payload)?.1)
+            Some(qoi::decode_to_vec(payload)?.1)
         };
 
         if window.as_ref().is_none_or(|current| {
@@ -152,6 +171,10 @@ pub fn view(address: &str) -> Result<(), Box<dyn Error>> {
 }
 
 #[cfg(not(target_os = "macos"))]
-pub fn view(_address: &str) -> Result<(), Box<dyn Error>> {
+pub fn view(
+    _address: &str,
+    _identity: &StaticIdentity,
+    _expected_host: &[u8; 32],
+) -> Result<(), Box<dyn Error>> {
     Err("the prototype viewer is currently available on macOS only".into())
 }

@@ -10,6 +10,7 @@ rust-version.workspace = true
 ascry-capture = { path = "../../crates/ascry-capture" }
 ascry-core = { path = "../../crates/ascry-core" }
 ascry-protocol = { path = "../../crates/ascry-protocol" }
+ascry-session = { path = "../../crates/ascry-session" }
 qoi = "0.4.1"
 
 [target.'cfg(target_os = "macos")'.dependencies]

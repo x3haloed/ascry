@@ -5,8 +5,13 @@ use std::io::{BufWriter, Write as _};
 use std::path::Path;
 use std::time::Instant;
 
+mod identity;
 mod stream;
 
+#[allow(
+    clippy::too_many_lines,
+    reason = "the temporary CLI dispatcher will move to the alpha UI boundary"
+)]
 fn main() {
     let mut arguments = std::env::args_os();
     let _executable = arguments.next();
@@ -31,6 +36,14 @@ fn main() {
             return;
         }
         Some(command) if command == std::ffi::OsStr::new("serve") => {
+            let Some(identity_path) = arguments.next() else {
+                exit_with_usage("serve requires IDENTITY_PATH and AUTHORIZED_CLIENT_KEY");
+            };
+            let Some(authorized_client) =
+                arguments.next().and_then(|value| value.into_string().ok())
+            else {
+                exit_with_usage("serve requires an authorized client public key");
+            };
             let bind_address = arguments
                 .next()
                 .and_then(|value| value.into_string().ok())
@@ -39,20 +52,58 @@ fn main() {
                 .next()
                 .and_then(|value| value.to_str()?.parse().ok())
                 .unwrap_or(30);
-            if let Err(error) = stream::serve(&bind_address, target_fps) {
+            let result = identity::load(Path::new(&identity_path)).and_then(|identity| {
+                let authorized_client = identity::parse_public(&authorized_client)?;
+                stream::serve(&bind_address, target_fps, &identity, &authorized_client)
+            });
+            if let Err(error) = result {
                 eprintln!("host failed: {error}");
                 std::process::exit(1);
             }
             return;
         }
         Some(command) if command == std::ffi::OsStr::new("view") => {
+            let Some(identity_path) = arguments.next() else {
+                exit_with_usage("view requires IDENTITY_PATH and EXPECTED_HOST_KEY");
+            };
+            let Some(expected_host) = arguments.next().and_then(|value| value.into_string().ok())
+            else {
+                exit_with_usage("view requires the expected host public key");
+            };
             let address = arguments
                 .next()
                 .and_then(|value| value.into_string().ok())
                 .unwrap_or_else(|| "127.0.0.1:4949".into());
-            if let Err(error) = stream::view(&address) {
+            let result = identity::load(Path::new(&identity_path)).and_then(|identity| {
+                let expected_host = identity::parse_public(&expected_host)?;
+                stream::view(&address, &identity, &expected_host)
+            });
+            if let Err(error) = result {
                 eprintln!("viewer failed: {error}");
                 std::process::exit(1);
+            }
+            return;
+        }
+        Some(command) if command == std::ffi::OsStr::new("identity") => {
+            let operation = arguments.next();
+            let Some(path) = arguments.next() else {
+                exit_with_usage("identity requires create|show and IDENTITY_PATH");
+            };
+            let result = match operation.as_deref() {
+                Some(operation) if operation == std::ffi::OsStr::new("create") => {
+                    identity::create(Path::new(&path))
+                }
+                Some(operation) if operation == std::ffi::OsStr::new("show") => {
+                    identity::load(Path::new(&path))
+                }
+                _ => exit_with_usage("identity requires create or show"),
+            };
+            match result {
+                Ok(identity) => println!("{}", identity::encode_key(identity.public_key())),
+                Err(error) => {
+                    eprintln!("identity operation failed: {error}");
+                    std::process::exit(1);
+                }
             }
             return;
         }
@@ -73,6 +124,11 @@ fn main() {
     println!("platform: {platform}");
     println!("host: {}", capabilities.supports(EndpointRole::Host));
     println!("client: {}", capabilities.supports(EndpointRole::Client));
+}
+
+fn exit_with_usage(message: &str) -> ! {
+    eprintln!("{message}");
+    std::process::exit(2);
 }
 
 fn benchmark_capture(frame_count: u32) -> Result<(), Box<dyn std::error::Error>> {

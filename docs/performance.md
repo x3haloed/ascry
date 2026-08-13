@@ -14,7 +14,8 @@ or rendering.
 - Path: TCP over an SSH tunnel on the local network
 - Build: optimized Rust 1.97.1 host and stable Rust client
 - Stream: 30 fps ceiling, RGB24 capture, QOI keyframes, unchanged-frame
-  suppression, receiver-driven backpressure
+  suppression, receiver-driven backpressure. The initial measurements used an
+  SSH tunnel before application-layer encryption was added.
 
 ### Reproduction
 
@@ -65,3 +66,9 @@ the 32-core machine as a whole.
 - Whole-frame QOI is not a constrained-link solution while the screen changes.
   The next representation experiment should preserve receiver backpressure and
   compare changed-region delivery against a lossy inter-frame video codec.
+
+### Encrypted-session follow-up
+
+After adding pinned mutual X25519 identities and Noise XX transport encryption,
+the static stream remained at approximately 28–30 polls/s, 0.01 Mbit/s, and
+28–40 ms request-to-render. No material regression was visible at this scale.
