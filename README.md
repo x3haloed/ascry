@@ -44,6 +44,7 @@ whether each transform can share a D3D11 device:
 
 ```powershell
 ascry.exe probe-hardware-codecs
+ascry.exe benchmark-hardware-h264 1920 1080 120 20000000
 ```
 
 ## Prototype live viewer

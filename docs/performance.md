@@ -30,6 +30,16 @@ selection must tolerate duplicates. This proves a hardware H.264 MFT is availabl
 and can share the D3D11 device, while the timing data proves that CPU readback and
 software H.264 cannot be the intended high-performance endpoint.
 
+The next probe activated that AMD asynchronous MFT, associated a D3D11 device
+through `IMFDXGIDeviceManager`, and supplied a four-surface low-latency queue of
+NV12 `ID3D11Texture2D` samples. It encoded all 120 deterministic 1920×1080
+surfaces in 241.66 ms, or 496.56 frames/s through the complete GPU-surface MFT
+pipeline. A clean rebuild and rerun produced 510.71 frames/s in 234.97 ms. The
+deliberately incompressible pattern produced roughly 387–398 Mbit/s and is
+not a quality or rate-control benchmark. It proves surface ingestion and encoder
+throughput with over eight times the 60 fps budget. Desktop Duplication still
+requires GPU BGRA-to-NV12 conversion before this path can carry live sessions.
+
 ## 2026-08-13: deterministic full-motion compatibility-codec baseline
 
 `benchmark-media` generates a deterministic frame whose entire 24-bit RGB

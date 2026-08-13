@@ -73,6 +73,20 @@ fn main() {
             }
             return;
         }
+        Some(command) if command == std::ffi::OsStr::new("benchmark-hardware-h264") => {
+            let width = parse_benchmark_argument(&mut arguments, 1920);
+            let height = parse_benchmark_argument(&mut arguments, 1080);
+            let frame_count = parse_benchmark_argument(&mut arguments, 120);
+            let bitrate = arguments
+                .next()
+                .and_then(|value| value.to_str()?.parse().ok())
+                .unwrap_or(20_000_000);
+            if let Err(error) = hardware::benchmark_h264(width, height, frame_count, bitrate) {
+                eprintln!("hardware H.264 benchmark failed: {error}");
+                std::process::exit(1);
+            }
+            return;
+        }
         Some(command) if command == std::ffi::OsStr::new("serve") => {
             let Some(identity_path) = arguments.next() else {
                 exit_with_usage("serve requires IDENTITY_PATH and AUTHORIZED_CLIENT_KEY");

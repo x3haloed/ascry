@@ -75,6 +75,15 @@ The approach follows Microsoft's [hardware MFT enumeration](https://learn.micros
 and [DXGI device manager](https://learn.microsoft.com/en-us/windows/win32/api/mfobjects/nn-mfobjects-imfdxgidevicemanager)
 contracts.
 
+The executable hardware benchmark exercises the complete asynchronous contract:
+unlock, device-manager association, full media types, begin/start notifications,
+need-input/have-output events, a four-surface in-flight ceiling, timestamps, and
+drain completion. NV12 textures are initialized with explicit planar pitch data
+at creation time; the AMD driver terminated 1080p `UpdateSubresource` uploads,
+while `D3D11_SUBRESOURCE_DATA` was stable. This result narrows the remaining live
+path to GPU color conversion and capture-surface ownership rather than encoder
+availability or throughput.
+
 Input uses `SendInput` with USB HID usages mapped to Set 1 scan codes and
 normalized virtual-desktop pointer coordinates. Microsoft documents that
 `SendInput` is constrained by User Interface Privilege Isolation, so an
