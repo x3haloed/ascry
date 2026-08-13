@@ -4,6 +4,8 @@ use std::error::Error;
 
 use ascry_protocol::InputEvent;
 
+#[cfg(target_os = "macos")]
+mod macos;
 #[cfg(target_os = "linux")]
 mod x11;
 
@@ -39,7 +41,12 @@ pub fn open_physical_console(
         Ok(Box::new(x11::X11Input::open(display)?))
     }
 
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "macos")]
+    {
+        Ok(Box::new(macos::MacOsInput::open(display)?))
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
         let _ = display;
         Err("physical-console input is not implemented on this platform".into())

@@ -87,3 +87,17 @@ keyframe. Polling remained about 27–30 fps and request-to-render latency was
 typically 32–37 ms. This is a substantial improvement over whole-frame QOI for
 small desktop changes, but it is not a substitute for inter-frame hardware
 video encoding during games or full-screen motion.
+
+## 2026-08-13: macOS host to Linux X11 viewer
+
+The reverse cross-platform path was exercised from the 2560×1440 macOS
+physical console to the real Debian X11 session through an SSH reverse tunnel.
+The authenticated viewer rendered live updates and the macOS host accepted the
+shared input channel.
+
+The Core Graphics compatibility capture path delivered approximately 4.8–5.3
+fps at 187–201 ms request-to-render during ordinary desktop activity. Changed
+regions were commonly 0.17–0.51 Mbit/s after a 26.6 Mbit/s initial-keyframe
+interval. This establishes compatibility evidence, not acceptable high-end
+performance; ScreenCaptureKit, native dirty-region metadata, and hardware video
+remain the intended macOS fast path.

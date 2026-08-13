@@ -54,14 +54,9 @@ impl DesktopCapabilities {
     #[must_use]
     pub const fn implemented(platform: Platform) -> Self {
         match platform {
-            Platform::Linux => Self {
+            Platform::Linux | Platform::MacOs => Self {
                 platform,
                 can_host: true,
-                can_connect: true,
-            },
-            Platform::MacOs => Self {
-                platform,
-                can_host: false,
                 can_connect: true,
             },
             Platform::Windows => Self {
@@ -93,7 +88,7 @@ mod tests {
         assert!(linux.supports(EndpointRole::Client));
 
         let macos = DesktopCapabilities::implemented(Platform::MacOs);
-        assert!(!macos.supports(EndpointRole::Host));
+        assert!(macos.supports(EndpointRole::Host));
         assert!(macos.supports(EndpointRole::Client));
 
         let windows = DesktopCapabilities::implemented(Platform::Windows);

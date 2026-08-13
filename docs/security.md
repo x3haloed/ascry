@@ -66,3 +66,8 @@ Ignored live-console tests ran against the real Debian X11 session using XTEST:
 
 Normal unit tests verify that malformed button states and unsupported message
 prefixes are rejected before native input dispatch.
+
+On macOS, a live native test moved the pointer to a requested coordinate and
+restored its original position. This also confirmed Accessibility permission
+for the development process. Screen capture was separately verified against
+the physical console at 2560×1440.

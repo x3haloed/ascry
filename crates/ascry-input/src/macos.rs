@@ -1,0 +1,259 @@
+use std::collections::HashSet;
+use std::error::Error;
+
+use ascry_protocol::{InputEvent, PointerButton};
+use core_graphics::display::CGDisplay;
+use core_graphics::event::{
+    CGEvent, CGEventTapLocation, CGEventType, CGMouseButton, ScrollEventUnit,
+};
+use core_graphics::event_source::{CGEventSource, CGEventSourceStateID};
+use core_graphics::geometry::CGPoint;
+
+use crate::InputInjector;
+
+pub struct MacOsInput {
+    source: CGEventSource,
+    held_keys: HashSet<u16>,
+    held_buttons: HashSet<PointerButton>,
+    position: CGPoint,
+}
+
+impl MacOsInput {
+    pub fn open(display: Option<&str>) -> Result<Self, Box<dyn Error>> {
+        if display.is_some() {
+            return Err("named displays are not implemented by the macOS input backend".into());
+        }
+        let source = CGEventSource::new(CGEventSourceStateID::HIDSystemState)
+            .map_err(|()| "macOS could not create an input event source")?;
+        let position = CGEvent::new(source.clone())
+            .map_err(|()| "macOS could not read the pointer position")?
+            .location();
+        Ok(Self {
+            source,
+            held_keys: HashSet::new(),
+            held_buttons: HashSet::new(),
+            position,
+        })
+    }
+
+    fn post_key(&self, usage: u16, pressed: bool) -> Result<(), Box<dyn Error>> {
+        let keycode = hid_to_keycode(usage).ok_or("unsupported macOS keyboard usage")?;
+        let event = CGEvent::new_keyboard_event(self.source.clone(), keycode, pressed)
+            .map_err(|()| "macOS could not create a keyboard event")?;
+        event.post(CGEventTapLocation::HID);
+        Ok(())
+    }
+
+    fn post_button(&self, button: PointerButton, pressed: bool) -> Result<(), Box<dyn Error>> {
+        let (mouse_button, down, up) = match button {
+            PointerButton::Left => (
+                CGMouseButton::Left,
+                CGEventType::LeftMouseDown,
+                CGEventType::LeftMouseUp,
+            ),
+            PointerButton::Middle => (
+                CGMouseButton::Center,
+                CGEventType::OtherMouseDown,
+                CGEventType::OtherMouseUp,
+            ),
+            PointerButton::Right => (
+                CGMouseButton::Right,
+                CGEventType::RightMouseDown,
+                CGEventType::RightMouseUp,
+            ),
+        };
+        let event = CGEvent::new_mouse_event(
+            self.source.clone(),
+            if pressed { down } else { up },
+            self.position,
+            mouse_button,
+        )
+        .map_err(|()| "macOS could not create a pointer-button event")?;
+        event.post(CGEventTapLocation::HID);
+        Ok(())
+    }
+}
+
+impl InputInjector for MacOsInput {
+    fn apply(&mut self, event: InputEvent) -> Result<(), Box<dyn Error>> {
+        match event {
+            InputEvent::PointerMove { x, y } => {
+                let bounds = CGDisplay::main().bounds();
+                self.position = CGPoint::new(
+                    bounds.origin.x + bounds.size.width * f64::from(x) / f64::from(u16::MAX),
+                    bounds.origin.y + bounds.size.height * f64::from(y) / f64::from(u16::MAX),
+                );
+                let event = CGEvent::new_mouse_event(
+                    self.source.clone(),
+                    CGEventType::MouseMoved,
+                    self.position,
+                    CGMouseButton::Left,
+                )
+                .map_err(|()| "macOS could not create a pointer event")?;
+                event.post(CGEventTapLocation::HID);
+            }
+            InputEvent::PointerButton { button, pressed } => {
+                self.post_button(button, pressed)?;
+                if pressed {
+                    self.held_buttons.insert(button);
+                } else {
+                    self.held_buttons.remove(&button);
+                }
+            }
+            InputEvent::Scroll {
+                horizontal,
+                vertical,
+            } => {
+                let event = CGEvent::new_scroll_event(
+                    self.source.clone(),
+                    ScrollEventUnit::LINE,
+                    2,
+                    i32::from(vertical),
+                    i32::from(horizontal),
+                    0,
+                )
+                .map_err(|()| "macOS could not create a scroll event")?;
+                event.post(CGEventTapLocation::HID);
+            }
+            InputEvent::Key { usage, pressed } => {
+                self.post_key(usage, pressed)?;
+                if pressed {
+                    self.held_keys.insert(usage);
+                } else {
+                    self.held_keys.remove(&usage);
+                }
+            }
+            InputEvent::ReleaseAll => self.release_all()?,
+        }
+        Ok(())
+    }
+
+    fn release_all(&mut self) -> Result<(), Box<dyn Error>> {
+        let keys: Vec<_> = self.held_keys.drain().collect();
+        for usage in keys {
+            self.post_key(usage, false)?;
+        }
+        let buttons: Vec<_> = self.held_buttons.drain().collect();
+        for button in buttons {
+            self.post_button(button, false)?;
+        }
+        Ok(())
+    }
+}
+
+impl Drop for MacOsInput {
+    fn drop(&mut self) {
+        let _ = self.release_all();
+    }
+}
+
+fn hid_to_keycode(usage: u16) -> Option<u16> {
+    const LETTERS: [u16; 26] = [
+        0x00, 0x0b, 0x08, 0x02, 0x0e, 0x03, 0x05, 0x04, 0x22, 0x26, 0x28, 0x25, 0x2e, 0x2d, 0x1f,
+        0x23, 0x0c, 0x0f, 0x01, 0x11, 0x20, 0x09, 0x0d, 0x07, 0x10, 0x06,
+    ];
+    if (0x04..=0x1d).contains(&usage) {
+        return Some(LETTERS[usize::from(usage - 0x04)]);
+    }
+    Some(match usage {
+        0x1e..=0x26 => {
+            [0x12, 0x13, 0x14, 0x15, 0x17, 0x16, 0x1a, 0x1c, 0x19][usize::from(usage - 0x1e)]
+        }
+        0x27 => 0x1d,
+        0x28 => 0x24,
+        0x29 => 0x35,
+        0x2a => 0x33,
+        0x2b => 0x30,
+        0x2c => 0x31,
+        0x2d => 0x1b,
+        0x2e => 0x18,
+        0x2f => 0x21,
+        0x30 => 0x1e,
+        0x31 => 0x2a,
+        0x33 => 0x29,
+        0x34 => 0x27,
+        0x35 => 0x32,
+        0x36 => 0x2b,
+        0x37 => 0x2f,
+        0x38 => 0x2c,
+        0x3a..=0x45 => [
+            0x7a, 0x78, 0x63, 0x76, 0x60, 0x61, 0x62, 0x64, 0x65, 0x6d, 0x67, 0x6f,
+        ][usize::from(usage - 0x3a)],
+        0x49 => 0x72,
+        0x4a => 0x73,
+        0x4b => 0x74,
+        0x4c => 0x75,
+        0x4d => 0x77,
+        0x4e => 0x79,
+        0x4f => 0x7c,
+        0x50 => 0x7b,
+        0x51 => 0x7d,
+        0x52 => 0x7e,
+        0xe0 => 0x3b,
+        0xe1 => 0x38,
+        0xe2 => 0x3a,
+        0xe3 => 0x37,
+        0xe4 => 0x3e,
+        0xe5 => 0x3c,
+        0xe6 => 0x3d,
+        0xe7 => 0x36,
+        _ => return None,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::thread;
+    use std::time::Duration;
+
+    use ascry_protocol::InputEvent;
+    use core_graphics::display::CGDisplay;
+    use core_graphics::event::CGEvent;
+
+    use super::{MacOsInput, hid_to_keycode};
+    use crate::InputInjector;
+
+    #[test]
+    fn common_hid_usages_map_to_quartz_keycodes() {
+        assert_eq!(hid_to_keycode(0x04), Some(0x00));
+        assert_eq!(hid_to_keycode(0x1d), Some(0x06));
+        assert_eq!(hid_to_keycode(0x28), Some(0x24));
+        assert_eq!(hid_to_keycode(0xe1), Some(0x38));
+        assert_eq!(hid_to_keycode(0xffff), None);
+    }
+
+    #[test]
+    #[ignore = "requires Accessibility permission and temporarily controls the pointer"]
+    fn live_pointer_moves_and_is_restored() {
+        let mut input = MacOsInput::open(None).unwrap();
+        let original = CGEvent::new(input.source.clone()).unwrap().location();
+        input
+            .apply(InputEvent::PointerMove {
+                x: u16::MAX / 2,
+                y: u16::MAX / 2,
+            })
+            .unwrap();
+        thread::sleep(Duration::from_millis(100));
+        let moved = CGEvent::new(input.source.clone()).unwrap().location();
+        let bounds = CGDisplay::main().bounds();
+        assert!((moved.x - (bounds.origin.x + bounds.size.width / 2.0)).abs() < 3.0);
+        assert!((moved.y - (bounds.origin.y + bounds.size.height / 2.0)).abs() < 3.0);
+
+        #[allow(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "the normalized value is clamped to the u16 range before conversion"
+        )]
+        let normalize = |position: f64, origin: f64, extent: f64| {
+            (((position - origin) / extent) * f64::from(u16::MAX))
+                .clamp(0.0, f64::from(u16::MAX))
+                .round() as u16
+        };
+        input
+            .apply(InputEvent::PointerMove {
+                x: normalize(original.x, bounds.origin.x, bounds.size.width),
+                y: normalize(original.y, bounds.origin.y, bounds.size.height),
+            })
+            .unwrap();
+    }
+}
