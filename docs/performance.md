@@ -12,6 +12,13 @@ capture was 1.41/5.68 ms, encode 1.32/2.72 ms, and request-to-receive
 34.23/41.79 ms p50/p95. This is the current unthrottled compatibility baseline,
 not a full-motion or high-performance codec measurement.
 
+A subsequent live-viewer check restarted that Windows Task Scheduler host under
+an authenticated macOS session. The existing client process observed the TCP
+reset, retained its window during the retry period, renegotiated Adaptive QOI,
+and resumed at 28–29 polls/s without being relaunched. This exercises the same
+window-preserving recovery path used after Wi-Fi, VPN, and host-reboot
+interruptions.
+
 ## 2026-08-13: AC-powered Windows encoder boundary
 
 The Windows handheld was placed on AC power with normal thermals and its Turbo

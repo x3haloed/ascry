@@ -203,6 +203,13 @@ keyboard keys control the authorized Linux X11 console. Escape is sent to the
 remote computer; close the viewer window to disconnect. Moving focus away from
 the viewer releases all remotely held keys and buttons.
 
+The viewer window can be resized without being recreated or snapping back to
+the host's framebuffer dimensions. Its title reports delivered frames,
+changed-screen updates, target cadence, and bandwidth. After a transient link
+loss or host restart, the same window remains responsive, shows reconnecting
+state in its title, and resumes the authenticated session when recovery
+succeeds; closing it during recovery cancels further attempts.
+
 The prototype adapts ordinary desktop updates by sending a QOI-encoded changed
 region when it is smaller than a complete frame, an unchanged marker for a
 static desktop, and a complete frame when broad changes make that cheaper. A

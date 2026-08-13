@@ -901,7 +901,8 @@ pub fn view(
     identity: &StaticIdentity,
     expected_host: &[u8; 32],
 ) -> Result<(), Box<dyn Error>> {
-    view_attempt(address, identity, expected_host, &mut || {})
+    let mut window = None;
+    view_attempt(address, identity, expected_host, &mut window, &mut || {})
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
@@ -912,9 +913,12 @@ pub fn view_reconnecting(
     reconnect_for: Duration,
 ) -> Result<(), Box<dyn Error>> {
     let mut outage_started = None;
+    let mut window = None;
     loop {
         let mut established = false;
-        match view_attempt(address, identity, expected_host, &mut || established = true) {
+        match view_attempt(address, identity, expected_host, &mut window, &mut || {
+            established = true;
+        }) {
             Ok(()) => return Ok(()),
             Err(error) if reconnect_for.is_zero() => return Err(error),
             Err(error) => {
@@ -936,10 +940,36 @@ pub fn view_reconnecting(
                     "connection interrupted: {error}; retrying for up to {} more seconds",
                     remaining.as_secs()
                 );
-                std::thread::sleep(Duration::from_secs(1).min(remaining));
+                if !wait_before_reconnect(&mut window, remaining) {
+                    return Ok(());
+                }
             }
         }
     }
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
+fn wait_before_reconnect(window: &mut Option<minifb::Window>, remaining: Duration) -> bool {
+    let delay = Duration::from_secs(1).min(remaining);
+    let deadline = Instant::now() + delay;
+    if let Some(window) = window {
+        window.set_title(&format!(
+            "Ascry — reconnecting ({}s remaining)",
+            remaining.as_secs()
+        ));
+        while Instant::now() < deadline {
+            window.update();
+            if !window.is_open() {
+                return false;
+            }
+            std::thread::sleep(
+                Duration::from_millis(16).min(deadline.saturating_duration_since(Instant::now())),
+            );
+        }
+    } else {
+        std::thread::sleep(delay);
+    }
+    true
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
@@ -951,6 +981,7 @@ fn view_attempt(
     address: &str,
     identity: &StaticIdentity,
     expected_host: &[u8; 32],
+    window: &mut Option<minifb::Window>,
     ready: &mut dyn FnMut(),
 ) -> Result<(), Box<dyn Error>> {
     use std::collections::{HashSet, VecDeque};
@@ -974,7 +1005,6 @@ fn view_attempt(
             DEFAULT_VIDEO_BITRATE_BPS,
         )
     };
-    let mut window: Option<Window> = None;
     let mut display_pixels = Vec::new();
     let mut interval_started = Instant::now();
     let mut interval_frames = 0_u32;
@@ -1018,10 +1048,8 @@ fn view_attempt(
             interval_updates += 1;
         }
 
-        if window.as_ref().is_none_or(|current| {
-            current.get_size() != (usize::from(header.width), usize::from(header.height))
-        }) {
-            window = Some(Window::new(
+        if window.is_none() {
+            *window = Some(Window::new(
                 "Ascry — physical console",
                 usize::from(header.width),
                 usize::from(header.height),
@@ -1114,12 +1142,25 @@ fn view_attempt(
                 f64::from(header.encode_micros) / 1_000.0,
                 request_to_render.as_secs_f64() * 1_000.0,
             );
+            active_window.set_title(&viewer_title(
+                fps,
+                updates_per_second,
+                cadence.target_fps(),
+                megabits,
+            ));
             interval_started = Instant::now();
             interval_frames = 0;
             interval_updates = 0;
             interval_megabits = 0.0;
         }
     }
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows", test))]
+fn viewer_title(fps: f64, updates_per_second: f64, target_fps: u8, megabits: f64) -> String {
+    format!(
+        "Ascry — physical console — {fps:.1}/{target_fps} fps — {updates_per_second:.1} updates/s — {megabits:.2} Mbit/s"
+    )
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
@@ -1425,12 +1466,20 @@ pub fn view(
 
 #[cfg(test)]
 mod tests {
-    use super::host_target_bitrate_bps;
+    use super::{host_target_bitrate_bps, viewer_title};
 
     #[test]
     fn host_clamps_receiver_bitrate_without_raising_low_targets() {
         assert_eq!(host_target_bitrate_bps(500), 500_000);
         assert_eq!(host_target_bitrate_bps(20_000), 20_000_000);
         assert_eq!(host_target_bitrate_bps(100_000), 20_000_000);
+    }
+
+    #[test]
+    fn viewer_title_exposes_live_quality_without_excess_precision() {
+        assert_eq!(
+            viewer_title(27.944, 3.182, 30, 0.374),
+            "Ascry — physical console — 27.9/30 fps — 3.2 updates/s — 0.37 Mbit/s"
+        );
     }
 }
