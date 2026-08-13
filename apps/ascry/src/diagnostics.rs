@@ -43,3 +43,28 @@ pub fn host(config_path: &Path) -> Result<(), Box<dyn Error>> {
     println!("input_backend: available");
     Ok(())
 }
+
+pub fn client(config_path: &Path) -> Result<(), Box<dyn Error>> {
+    let config = super::client_config::load(config_path)?;
+    let identity = super::identity::load(&config.identity_path)?;
+    let resolved: Vec<_> = config.address.to_socket_addrs()?.collect();
+    if resolved.is_empty() {
+        return Err("client host address did not resolve".into());
+    }
+
+    println!("Ascry client diagnostic: ready");
+    println!(
+        "client_public_key: {}",
+        super::identity::encode_key(identity.public_key())
+    );
+    println!(
+        "expected_host_key: {}",
+        super::identity::encode_key(&config.expected_host)
+    );
+    println!("address: {}", config.address);
+    println!("resolved_addresses: {}", resolved.len());
+    for address in resolved {
+        println!("resolved_address: {address}");
+    }
+    Ok(())
+}

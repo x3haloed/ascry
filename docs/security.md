@@ -95,3 +95,17 @@ Registration and logon triggers repeat once per minute indefinitely with
 it after reboot or logout. A healthy host remains singular, while a missing
 process can be restored on a later repetition. `RestartOnFailure` remains a
 secondary recovery mechanism rather than the sole supervisor.
+
+## Client profiles
+
+A client profile stores the network address, the pinned expected host public
+key, and a path to the client's private identity. Profile creation uses
+create-new semantics and refuses to reuse or overwrite either file. Unix
+profiles and private keys are owner-readable only. Loading rejects unknown,
+duplicate, missing, or malformed fields rather than guessing around a damaged
+or extended security configuration.
+
+Name resolution does not establish trust: the Noise handshake must still prove
+the exact host key pinned in the profile. `doctor client` resolves and reports
+candidate addresses without connecting, which keeps network diagnosis separate
+from authorization and remote input.

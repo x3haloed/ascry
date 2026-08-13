@@ -5,6 +5,7 @@ use std::io::{BufWriter, Write as _};
 use std::path::Path;
 use std::time::Instant;
 
+mod client_config;
 mod diagnostics;
 mod host_config;
 mod identity;
@@ -100,19 +101,44 @@ fn main() {
             }
             return;
         }
+        Some(command) if command == std::ffi::OsStr::new("client-init") => {
+            let Some(config_path) = arguments.next() else {
+                exit_with_usage("client-init requires CONFIG_PATH HOST_PUBLIC_KEY ADDRESS");
+            };
+            let Some(host_key) = arguments.next().and_then(|value| value.into_string().ok()) else {
+                exit_with_usage("client-init requires the host public key");
+            };
+            let Some(address) = arguments.next().and_then(|value| value.into_string().ok()) else {
+                exit_with_usage("client-init requires a host address");
+            };
+            let result = identity::parse_public(&host_key).and_then(|host_key| {
+                client_config::create(Path::new(&config_path), &host_key, &address)
+            });
+            match result {
+                Ok(identity) => println!("{}", identity::encode_key(identity.public_key())),
+                Err(error) => {
+                    eprintln!("client initialization failed: {error}");
+                    std::process::exit(1);
+                }
+            }
+            return;
+        }
         Some(command) if command == std::ffi::OsStr::new("doctor") => {
             let operation = arguments.next();
             let Some(config_path) = arguments.next() else {
-                exit_with_usage("doctor host requires CONFIG_PATH");
+                exit_with_usage("doctor requires host|client and CONFIG_PATH");
             };
             let result = match operation.as_deref() {
                 Some(operation) if operation == std::ffi::OsStr::new("host") => {
                     diagnostics::host(Path::new(&config_path))
                 }
-                _ => exit_with_usage("doctor requires host and CONFIG_PATH"),
+                Some(operation) if operation == std::ffi::OsStr::new("client") => {
+                    diagnostics::client(Path::new(&config_path))
+                }
+                _ => exit_with_usage("doctor requires host|client and CONFIG_PATH"),
             };
             if let Err(error) = result {
-                eprintln!("host diagnostic failed: {error}");
+                eprintln!("diagnostic failed: {error}");
                 std::process::exit(1);
             }
             return;
@@ -174,6 +200,20 @@ fn main() {
             });
             if let Err(error) = result {
                 eprintln!("viewer failed: {error}");
+                std::process::exit(1);
+            }
+            return;
+        }
+        Some(command) if command == std::ffi::OsStr::new("connect") => {
+            let Some(config_path) = arguments.next() else {
+                exit_with_usage("connect requires CLIENT_CONFIG_PATH");
+            };
+            let result = client_config::load(Path::new(&config_path)).and_then(|config| {
+                let identity = identity::load(&config.identity_path)?;
+                stream::view(&config.address, &identity, &config.expected_host)
+            });
+            if let Err(error) = result {
+                eprintln!("connection failed: {error}");
                 std::process::exit(1);
             }
             return;

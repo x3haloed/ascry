@@ -1,0 +1,196 @@
+use std::error::Error;
+use std::fs::{self, OpenOptions};
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
+
+pub struct ClientConfig {
+    pub identity_path: PathBuf,
+    pub expected_host: [u8; 32],
+    pub address: String,
+}
+
+pub fn load(path: &Path) -> Result<ClientConfig, Box<dyn Error>> {
+    let contents = fs::read_to_string(path)?;
+    parse(&contents, path.parent().unwrap_or_else(|| Path::new(".")))
+}
+
+pub fn create(
+    path: &Path,
+    expected_host: &[u8; 32],
+    address: &str,
+) -> Result<ascry_session::StaticIdentity, Box<dyn Error>> {
+    if path.exists() {
+        return Err(format!("client profile already exists: {}", path.display()).into());
+    }
+    validate_address(address)?;
+    let directory = path.parent().unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(directory)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        fs::set_permissions(directory, fs::Permissions::from_mode(0o700))?;
+    }
+    let identity_path = directory.join("client.key");
+    if identity_path.exists() {
+        return Err(format!(
+            "client identity already exists: {}",
+            identity_path.display()
+        )
+        .into());
+    }
+    let contents = format!(
+        "# Ascry personal client profile\nidentity = client.key\nhost_key = {}\naddress = {address}\n",
+        super::identity::encode_key(expected_host),
+    );
+    parse(&contents, directory)?;
+    let identity = super::identity::create(&identity_path)?;
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.mode(0o600);
+    }
+    let mut file = options.open(path)?;
+    file.write_all(contents.as_bytes())?;
+    file.flush()?;
+    Ok(identity)
+}
+
+fn parse(contents: &str, base: &Path) -> Result<ClientConfig, Box<dyn Error>> {
+    let mut identity_path = None;
+    let mut expected_host = None;
+    let mut address = None;
+    for (index, raw_line) in contents.lines().enumerate() {
+        let line = raw_line.strip_prefix('\u{feff}').unwrap_or(raw_line).trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let (key, value) = line
+            .split_once('=')
+            .ok_or_else(|| format!("client profile line {} is missing '='", index + 1))?;
+        let (key, value) = (key.trim(), value.trim());
+        if value.is_empty() {
+            return Err(format!("client profile line {} has an empty value", index + 1).into());
+        }
+        match key {
+            "identity" => {
+                if identity_path.is_some() {
+                    return Err("client profile contains duplicate identity".into());
+                }
+                let candidate = PathBuf::from(value);
+                identity_path = Some(if candidate.is_absolute() {
+                    candidate
+                } else {
+                    base.join(candidate)
+                });
+            }
+            "host_key" => {
+                if expected_host.is_some() {
+                    return Err("client profile contains duplicate host_key".into());
+                }
+                expected_host = Some(super::identity::parse_public(value)?);
+            }
+            "address" => {
+                if address.is_some() {
+                    return Err("client profile contains duplicate address".into());
+                }
+                validate_address(value)?;
+                address = Some(value.to_owned());
+            }
+            _ => return Err(format!("unknown client profile key '{key}'").into()),
+        }
+    }
+    Ok(ClientConfig {
+        identity_path: identity_path.ok_or("client profile requires identity")?,
+        expected_host: expected_host.ok_or("client profile requires host_key")?,
+        address: address.ok_or("client profile requires address")?,
+    })
+}
+
+fn validate_address(address: &str) -> Result<(), Box<dyn Error>> {
+    if address.trim() != address || address.contains(char::is_whitespace) {
+        return Err("client address cannot contain whitespace".into());
+    }
+    let (host, port) = address
+        .rsplit_once(':')
+        .ok_or("client address must include HOST:PORT")?;
+    if host.is_empty() || port.parse::<u16>()? == 0 {
+        return Err("client address must include a host and nonzero port".into());
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::path::Path;
+
+    use super::{create, parse};
+
+    #[test]
+    fn parses_relative_identity_dns_and_ipv6_addresses() {
+        let key = "11".repeat(32);
+        let dns = parse(
+            &format!("identity=client.key\nhost_key={key}\naddress=host.example:4949"),
+            Path::new("/profiles/office"),
+        )
+        .unwrap();
+        assert_eq!(dns.identity_path, Path::new("/profiles/office/client.key"));
+        assert_eq!(dns.address, "host.example:4949");
+        let ipv6 = parse(
+            &format!("identity=client.key\nhost_key={key}\naddress=[::1]:4949"),
+            Path::new("."),
+        )
+        .unwrap();
+        assert_eq!(ipv6.address, "[::1]:4949");
+    }
+
+    #[test]
+    fn rejects_unknown_duplicate_and_incomplete_fields() {
+        let key = "11".repeat(32);
+        assert!(parse("identity=key\nunknown=x", Path::new(".")).is_err());
+        assert!(
+            parse(
+                &format!("identity=one\nidentity=two\nhost_key={key}\naddress=localhost:4949"),
+                Path::new("."),
+            )
+            .is_err()
+        );
+        assert!(parse(&format!("identity=key\nhost_key={key}"), Path::new(".")).is_err());
+        assert!(
+            parse(
+                &format!("identity=key\nhost_key={key}\naddress=bad address:4949"),
+                Path::new("."),
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn creates_reloadable_profile_without_overwriting() {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let directory = std::env::temp_dir().join(format!(
+            "ascry-client-config-test-{}-{}",
+            std::process::id(),
+            nonce,
+        ));
+        let _ = fs::remove_dir_all(&directory);
+        let path = directory.join("client.conf");
+        let identity = create(&path, &[0x44; 32], "personal-host:4949").unwrap();
+        let loaded = super::load(&path).unwrap();
+        assert_eq!(loaded.expected_host, [0x44; 32]);
+        assert_eq!(loaded.address, "personal-host:4949");
+        assert_eq!(
+            crate::identity::load(&loaded.identity_path)
+                .unwrap()
+                .public_key(),
+            identity.public_key()
+        );
+        assert!(create(&path, &[0x55; 32], "other:4949").is_err());
+        fs::remove_dir_all(directory).unwrap();
+    }
+}

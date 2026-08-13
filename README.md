@@ -97,7 +97,33 @@ cargo run --release --bin ascry -- \
   view ascry-identity.key HOST_PUBLIC_KEY 127.0.0.1:4949
 ```
 
-Press Escape or close the window to disconnect.
+For routine reconnection, create a durable client profile once. The command
+creates a private client identity beside the profile and prints the public key
+to authorize on the host:
+
+```sh
+cargo run --release --bin ascry -- \
+  client-init ~/.config/ascry/my-desktop/client.conf HOST_PUBLIC_KEY HOST:4949
+cargo run --release --bin ascry -- \
+  doctor client ~/.config/ascry/my-desktop/client.conf
+```
+
+Add the printed key to the host as a named `authorized_client`, restart the
+host, and future connections require only the profile path:
+
+```sh
+cargo run --release --bin ascry -- \
+  connect ~/.config/ascry/my-desktop/client.conf
+```
+
+The profile pins the expected host identity, so changing DNS, VPN, or forwarded
+addresses cannot silently substitute another host. Profile and key creation
+refuse to overwrite existing files. On Unix they are created with owner-only
+permissions. An address can be a DNS name, IPv4 endpoint, or bracketed IPv6
+endpoint; `doctor client` shows every address it currently resolves to without
+opening a remote session.
+
+Close the viewer window to disconnect.
 
 While the viewer is focused, its pointer, buttons, wheel, and common
 keyboard keys control the authorized Linux X11 console. Escape is sent to the
@@ -120,6 +146,12 @@ to the Linux host and a touch drag moved the Linux physical-console pointer,
 verifying Windows client viewing and input.
 The macOS compatibility host requires Screen Recording and Accessibility
 permission for capture and input respectively.
+
+A persistent macOS client profile was also live-verified against the Windows
+host: `connect` authenticated using only the profile path and delivered roughly
+26–28 static-desktop polls/s at approximately 0.01 Mbit/s. This is the preferred
+routine connection path; the explicit `view` arguments remain useful for probes
+and automation.
 
 ## Unattended host autostart
 
