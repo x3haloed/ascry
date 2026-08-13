@@ -8,4 +8,6 @@ authorized_client = macbook REPLACE_WITH_CLIENT_PUBLIC_KEY
 # Loopback is safest when connecting through SSH or a VPN.
 bind = 127.0.0.1:4949
 target_fps = 30
+# Compatibility default. Use h264 to opt into the software inter-frame path.
+media = adaptive-qoi
 display = :0

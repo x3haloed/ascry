@@ -3,6 +3,12 @@
 use std::error::Error;
 
 use ascry_protocol::Codec;
+use openh264::OpenH264API;
+use openh264::decoder::Decoder as OpenH264Decoder;
+use openh264::encoder::{
+    BitRate, Encoder as OpenH264Encoder, EncoderConfig, FrameRate, RateControlMode, UsageType,
+};
+use openh264::formats::{RgbSliceU8, YUVBuffer, YUVSource as _};
 
 pub struct RawFrame {
     pub width: u16,
@@ -60,6 +66,105 @@ pub trait VideoDecoder {
 #[derive(Default)]
 pub struct AdaptiveQoiEncoder {
     previous: Option<(u16, u16, Vec<u8>)>,
+}
+
+pub struct H264Encoder {
+    encoder: OpenH264Encoder,
+    yuv: Option<YUVBuffer>,
+}
+
+impl H264Encoder {
+    /// Creates a real-time screen-content encoder with a target bitrate and cadence.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the bundled `OpenH264` encoder cannot initialize.
+    pub fn new(target_bitrate: u32, maximum_fps: u8) -> Result<Self, Box<dyn Error>> {
+        if target_bitrate == 0 || !(2..=240).contains(&maximum_fps) {
+            return Err("H.264 bitrate and cadence must be nonzero and valid".into());
+        }
+        let config = EncoderConfig::new()
+            .bitrate(BitRate::from_bps(target_bitrate))
+            .max_frame_rate(FrameRate::from_hz(f32::from(maximum_fps)))
+            .rate_control_mode(RateControlMode::Bitrate)
+            .usage_type(UsageType::ScreenContentRealTime)
+            .adaptive_quantization(false)
+            .background_detection(false);
+        let encoder = OpenH264Encoder::with_api_config(OpenH264API::from_source(), config)?;
+        Ok(Self { encoder, yuv: None })
+    }
+}
+
+impl VideoEncoder for H264Encoder {
+    fn encode(&mut self, frame: RawFrame) -> Result<EncodedUpdate, Box<dyn Error>> {
+        validate_rgb(frame.width, frame.height, &frame.rgb)?;
+        if frame.width % 2 != 0 || frame.height % 2 != 0 {
+            return Err("H.264 requires even frame dimensions".into());
+        }
+        let dimensions = (usize::from(frame.width), usize::from(frame.height));
+        let source = RgbSliceU8::new(&frame.rgb, dimensions);
+        let yuv = self
+            .yuv
+            .get_or_insert_with(|| YUVBuffer::new(dimensions.0, dimensions.1));
+        if yuv.dimensions() != dimensions {
+            *yuv = YUVBuffer::new(dimensions.0, dimensions.1);
+        }
+        yuv.read_rgb8(source);
+        let payload = self.encoder.encode(yuv)?.to_vec();
+        Ok(EncodedUpdate {
+            codec: Codec::H264,
+            payload,
+        })
+    }
+}
+
+pub struct H264Decoder {
+    decoder: OpenH264Decoder,
+}
+
+impl H264Decoder {
+    /// Creates a decoder for an Annex-B `OpenH264` stream.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the bundled `OpenH264` decoder cannot initialize.
+    pub fn new() -> Result<Self, Box<dyn Error>> {
+        Ok(Self {
+            decoder: OpenH264Decoder::new()?,
+        })
+    }
+}
+
+impl VideoDecoder for H264Decoder {
+    fn decode(
+        &mut self,
+        codec: Codec,
+        frame_width: u16,
+        frame_height: u16,
+        payload: &[u8],
+    ) -> Result<DecodedUpdate, Box<dyn Error>> {
+        if codec != Codec::H264 {
+            return Err("H.264 decoder received a different codec".into());
+        }
+        if payload.is_empty() {
+            return Ok(DecodedUpdate::Unchanged);
+        }
+        let image = self
+            .decoder
+            .decode(payload)?
+            .ok_or("H.264 access unit did not produce a frame")?;
+        let dimensions = image.dimensions();
+        if dimensions != (usize::from(frame_width), usize::from(frame_height)) {
+            return Err("decoded H.264 dimensions do not match the frame header".into());
+        }
+        let mut rgb = vec![0; dimensions.0 * dimensions.1 * 3];
+        image.write_rgb8(&mut rgb);
+        Ok(DecodedUpdate::FullRgb {
+            width: frame_width,
+            height: frame_height,
+            rgb,
+        })
+    }
 }
 
 impl VideoEncoder for AdaptiveQoiEncoder {
@@ -167,6 +272,7 @@ impl VideoDecoder for QoiDecoder {
                     rgb,
                 })
             }
+            Codec::H264 => Err("QOI decoder cannot decode H.264".into()),
         }
     }
 }
@@ -215,7 +321,8 @@ mod tests {
     use ascry_protocol::Codec;
 
     use super::{
-        AdaptiveQoiEncoder, DecodedUpdate, QoiDecoder, RawFrame, VideoDecoder, VideoEncoder,
+        AdaptiveQoiEncoder, DecodedUpdate, H264Decoder, H264Encoder, QoiDecoder, RawFrame,
+        VideoDecoder, VideoEncoder,
     };
 
     #[test]
@@ -319,5 +426,51 @@ mod tests {
             })
             .unwrap();
         assert_eq!(encoder.previous.as_ref().unwrap().2.as_ptr(), allocation);
+    }
+
+    #[test]
+    fn h264_round_trips_a_lossy_inter_frame_stream() {
+        let mut encoder = H264Encoder::new(2_000_000, 60).unwrap();
+        let mut decoder = H264Decoder::new().unwrap();
+        for phase in 0..3_u8 {
+            let mut source = Vec::with_capacity(64 * 64 * 3);
+            for y in 0..64_u8 {
+                for x in 0..64_u8 {
+                    source.extend_from_slice(&[
+                        x.wrapping_mul(4).wrapping_add(phase),
+                        y.wrapping_mul(4).wrapping_add(phase),
+                        x.wrapping_add(y).wrapping_mul(2).wrapping_add(phase),
+                    ]);
+                }
+            }
+            let update = encoder
+                .encode(RawFrame {
+                    width: 64,
+                    height: 64,
+                    rgb: source,
+                })
+                .unwrap();
+            assert_eq!(update.codec, Codec::H264);
+            assert!(!update.payload.is_empty());
+            assert!(matches!(
+                decoder
+                    .decode(update.codec, 64, 64, &update.payload)
+                    .unwrap(),
+                DecodedUpdate::FullRgb {
+                    width: 64,
+                    height: 64,
+                    ..
+                }
+            ));
+        }
+        assert!(
+            encoder
+                .encode(RawFrame {
+                    width: 63,
+                    height: 64,
+                    rgb: vec![0; 63 * 64 * 3],
+                })
+                .is_err()
+        );
     }
 }

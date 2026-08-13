@@ -8,9 +8,9 @@ use std::{fs::OpenOptions, path::Path};
 
 #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
 use ascry_adaptation::{CadenceController, DeliverySample};
-use ascry_media::{AdaptiveQoiEncoder, RawFrame, VideoEncoder as _};
+use ascry_media::{AdaptiveQoiEncoder, H264Encoder, RawFrame};
 #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
-use ascry_media::{DecodedUpdate, QoiDecoder, VideoDecoder as _};
+use ascry_media::{DecodedUpdate, H264Decoder, QoiDecoder};
 use ascry_protocol::{
     FrameHeader, MediaMode, MediaOffer, MediaSelection, MessageType, message_type, read_disconnect,
     read_frame_request, read_input_event, read_media_offer, read_media_selection,
@@ -28,6 +28,12 @@ pub struct AuthorizedPeer<'a> {
     pub key: &'a [u8; 32],
 }
 
+#[derive(Clone, Copy)]
+struct HostMedia {
+    target_fps: u32,
+    mode: MediaMode,
+}
+
 pub fn serve(
     bind_address: &str,
     target_fps: u32,
@@ -35,6 +41,7 @@ pub fn serve(
     authorized_clients: &[AuthorizedPeer<'_>],
     display: Option<&str>,
     log_path: Option<&Path>,
+    media_mode: MediaMode,
 ) -> Result<(), Box<dyn Error>> {
     if target_fps == 0 {
         return Err("target frame rate must be greater than zero".into());
@@ -45,12 +52,16 @@ pub fn serve(
         None => None,
     };
     host_log(&mut log_file, &format!("host listening on {bind_address}"));
+    let media = HostMedia {
+        target_fps,
+        mode: media_mode,
+    };
     loop {
         let (client, peer) = listener.accept()?;
         match serve_client(
             client,
             peer,
-            target_fps,
+            media,
             identity,
             authorized_clients,
             display,
@@ -79,7 +90,7 @@ fn host_log(file: &mut Option<std::fs::File>, message: &str) {
 fn serve_client(
     client: std::net::TcpStream,
     peer: std::net::SocketAddr,
-    target_fps: u32,
+    media: HostMedia,
     identity: &StaticIdentity,
     authorized_clients: &[AuthorizedPeer<'_>],
     display: Option<&str>,
@@ -100,7 +111,7 @@ fn serve_client(
         log_file,
         &format!("authorized viewer '{authorized_name}' connected from {peer}"),
     );
-    negotiate_host_media(&mut channel, target_fps, log_file)?;
+    let media_selection = negotiate_host_media(&mut channel, media, log_file)?;
     let mut input = ascry_input::open_physical_console(display)?;
     let mut capture = ascry_capture::open_physical_console(display)?;
     host_log(
@@ -110,10 +121,14 @@ fn serve_client(
     let mut pointer_observation_attempted = false;
     let mut observed_key_usage = None;
 
-    let host_frame_interval = Duration::from_secs_f64(1.0 / f64::from(target_fps));
+    let host_frame_interval = Duration::from_secs_f64(1.0 / f64::from(media.target_fps));
     let mut sequence = 0_u64;
     let mut previous_frame_started: Option<Instant> = None;
-    let mut encoder = AdaptiveQoiEncoder::default();
+    let mut encoder: Box<dyn ascry_media::VideoEncoder> = match media_selection.mode {
+        MediaMode::AdaptiveQoi => Box::new(AdaptiveQoiEncoder::default()),
+        MediaMode::H264 => Box::new(H264Encoder::new(20_000_000, media_selection.maximum_fps)?),
+        MediaMode::Hevc | MediaMode::Av1 => return Err("selected media is not implemented".into()),
+    };
     loop {
         let request = channel.receive()?;
         let frame_request = match message_type(&request)? {
@@ -178,20 +193,20 @@ fn serve_client(
 
 fn negotiate_host_media(
     channel: &mut SecureChannel<TcpStream>,
-    target_fps: u32,
+    media: HostMedia,
     log_file: &mut Option<std::fs::File>,
-) -> Result<(), Box<dyn Error>> {
+) -> Result<MediaSelection, Box<dyn Error>> {
     let offer_message = channel.receive()?;
     if message_type(&offer_message)? != MessageType::MediaOffer {
         return Err("viewer did not negotiate media before requesting a session".into());
     }
     let offer = read_media_offer(offer_message.as_slice())?;
-    if !offer.supports(MediaMode::AdaptiveQoi) {
+    if !offer.supports(media.mode) {
         return Err("viewer and host have no media mode in common".into());
     }
-    let selected_fps = u8::try_from(target_fps.min(u32::from(offer.maximum_fps)))?;
+    let selected_fps = u8::try_from(media.target_fps.min(u32::from(offer.maximum_fps)))?;
     let selection = MediaSelection {
-        mode: MediaMode::AdaptiveQoi,
+        mode: media.mode,
         maximum_width: offer.maximum_width,
         maximum_height: offer.maximum_height,
         maximum_fps: selected_fps,
@@ -206,7 +221,7 @@ fn negotiate_host_media(
             selection.mode
         ),
     );
-    Ok(())
+    Ok(selection)
 }
 
 fn observe_input(
@@ -333,7 +348,7 @@ pub fn benchmark(
     let mut channel = SecureChannel::connect(stream, identity)?;
     channel.require_remote(expected_host)?;
     let selection = negotiate_media(&mut channel, 60)?;
-    let mut decoder = QoiDecoder;
+    let mut decoder = media_decoder(selection.mode)?;
     let mut request = Vec::new();
     let mut round_trip = Vec::with_capacity(usize::from(frame_count));
     let mut capture = Vec::with_capacity(usize::from(frame_count));
@@ -398,7 +413,7 @@ fn negotiate_media(
     maximum_fps: u8,
 ) -> Result<MediaSelection, Box<dyn Error>> {
     let offer = MediaOffer {
-        modes: MediaMode::AdaptiveQoi.flag(),
+        modes: MediaMode::AdaptiveQoi.flag() | MediaMode::H264.flag(),
         maximum_width: u16::MAX,
         maximum_height: u16::MAX,
         maximum_fps,
@@ -423,6 +438,14 @@ fn negotiate_media(
         selection.mode, selection.maximum_fps
     );
     Ok(selection)
+}
+
+fn media_decoder(mode: MediaMode) -> Result<Box<dyn ascry_media::VideoDecoder>, Box<dyn Error>> {
+    match mode {
+        MediaMode::AdaptiveQoi => Ok(Box::new(QoiDecoder)),
+        MediaMode::H264 => Ok(Box::new(H264Decoder::new()?)),
+        MediaMode::Hevc | MediaMode::Av1 => Err("selected media is not implemented".into()),
+    }
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
@@ -456,7 +479,7 @@ pub fn view(
     let mut previous_buttons = [false; 3];
     let mut previous_pointer = None;
     let mut was_active = false;
-    let mut decoder = QoiDecoder;
+    let mut decoder = media_decoder(selection.mode)?;
 
     loop {
         frame_request.clear();

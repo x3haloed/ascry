@@ -254,6 +254,12 @@ Repeat `authorized_client = DEVICE_NAME PUBLIC_KEY` in `host.conf` for each
 personal computer that may connect. Removing a line revokes that device the
 next time the host process starts.
 
+Hosts default to `media = adaptive-qoi`, which is independently decodable and
+works on weak systems. Set `media = h264` to opt into the current software
+H.264 reference path. The authenticated client advertises both and rejects any
+selection outside its offer. H.264 substantially reduces full-motion bandwidth,
+but its software encoder is not the final high-frame-rate hardware path.
+
 The service stays available across sequential viewer sessions and restarts if
 the host process fails. Current Linux, macOS, and Windows services control the
 logged-in physical-console session; after a reboot, that graphical session

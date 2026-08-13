@@ -397,6 +397,8 @@ pub enum Codec {
     QoiRgb = 1,
     /// QOI RGB pixels for one rectangular region, prefixed by x/y/width/height.
     QoiRgbRegion = 2,
+    /// Annex-B H.264 access unit for one inter-frame video stream.
+    H264 = 3,
 }
 
 /// Metadata preceding each full-frame or changed-region update.
@@ -455,6 +457,7 @@ impl FrameHeader {
         let codec = match bytes[7] {
             1 => Codec::QoiRgb,
             2 => Codec::QoiRgbRegion,
+            3 => Codec::H264,
             _ => return Err(invalid_data("unsupported Ascry frame codec")),
         };
         let payload_length = u32::from_be_bytes([bytes[28], bytes[29], bytes[30], bytes[31]]);

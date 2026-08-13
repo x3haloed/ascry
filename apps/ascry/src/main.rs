@@ -50,6 +50,20 @@ fn main() {
             }
             return;
         }
+        Some(command) if command == std::ffi::OsStr::new("benchmark-h264") => {
+            let width = parse_benchmark_argument(&mut arguments, 1920);
+            let height = parse_benchmark_argument(&mut arguments, 1080);
+            let frame_count = parse_benchmark_argument(&mut arguments, 120);
+            let bitrate = arguments
+                .next()
+                .and_then(|value| value.to_str()?.parse().ok())
+                .unwrap_or(20_000_000);
+            if let Err(error) = benchmark_h264(width, height, frame_count, bitrate) {
+                eprintln!("H.264 benchmark failed: {error}");
+                std::process::exit(1);
+            }
+            return;
+        }
         Some(command) if command == std::ffi::OsStr::new("serve") => {
             let Some(identity_path) = arguments.next() else {
                 exit_with_usage("serve requires IDENTITY_PATH and AUTHORIZED_CLIENT_KEY");
@@ -80,6 +94,7 @@ fn main() {
                     &authorized_clients,
                     None,
                     None,
+                    ascry_protocol::MediaMode::AdaptiveQoi,
                 )
             });
             if let Err(error) = result {
@@ -253,6 +268,7 @@ fn main() {
                     &authorized_clients,
                     config.display.as_deref(),
                     config.log_path.as_deref(),
+                    config.media_mode,
                 )
             });
             if let Err(error) = result {
@@ -511,9 +527,45 @@ fn benchmark_media(
     height: u16,
     frame_count: u16,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    use ascry_media::{
-        AdaptiveQoiEncoder, QoiDecoder, RawFrame, VideoDecoder as _, VideoEncoder as _,
-    };
+    use ascry_media::{AdaptiveQoiEncoder, QoiDecoder};
+
+    benchmark_codec(
+        "adaptive-qoi",
+        width,
+        height,
+        frame_count,
+        &mut AdaptiveQoiEncoder::default(),
+        &mut QoiDecoder,
+    )
+}
+
+fn benchmark_h264(
+    width: u16,
+    height: u16,
+    frame_count: u16,
+    bitrate: u32,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let mut encoder = ascry_media::H264Encoder::new(bitrate, 60)?;
+    let mut decoder = ascry_media::H264Decoder::new()?;
+    benchmark_codec(
+        "openh264",
+        width,
+        height,
+        frame_count,
+        &mut encoder,
+        &mut decoder,
+    )
+}
+
+fn benchmark_codec(
+    codec: &str,
+    width: u16,
+    height: u16,
+    frame_count: u16,
+    encoder: &mut dyn ascry_media::VideoEncoder,
+    decoder: &mut dyn ascry_media::VideoDecoder,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use ascry_media::RawFrame;
 
     if width == 0 || height == 0 || frame_count == 0 {
         return Err("width, height, and frame count must be greater than zero".into());
@@ -521,8 +573,6 @@ fn benchmark_media(
     let pixel_count = usize::from(width)
         .checked_mul(usize::from(height))
         .ok_or("benchmark dimensions overflow")?;
-    let mut encoder = AdaptiveQoiEncoder::default();
-    let mut decoder = QoiDecoder;
     let mut encoded_megabits = 0.0;
     let mut encode_times = Vec::with_capacity(usize::from(frame_count));
     let mut decode_times = Vec::with_capacity(usize::from(frame_count));
@@ -556,6 +606,7 @@ fn benchmark_media(
     let seconds_at_sixty_fps = frames / 60.0;
     let wire_mbps_at_sixty_fps = encoded_megabits / seconds_at_sixty_fps;
     println!("scenario: deterministic-full-motion");
+    println!("codec: {codec}");
     println!("dimensions: {width}x{height}");
     println!("frames: {frame_count}");
     println!("benchmark_fps: {:.2}", frames / elapsed.as_secs_f64());

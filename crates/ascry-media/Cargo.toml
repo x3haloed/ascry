@@ -8,6 +8,7 @@ rust-version.workspace = true
 
 [dependencies]
 ascry-protocol = { path = "../ascry-protocol" }
+openh264 = "0.9.8"
 qoi = "0.4.1"
 
 [lints]

@@ -83,6 +83,28 @@ remaining compatibility costs. Direct D3D11-texture input to the hardware video
 encoder is therefore required; optimizing the readback path cannot establish
 the intended performance ceiling.
 
+## 2026-08-13: software H.264 reference path
+
+The negotiated H.264 family now has an end-to-end-capable software reference
+implementation based on the BSD-2-Clause `openh264` crate, built from source.
+It converts owned RGB to I420, produces Annex-B inter-frame access units, and
+decodes them back to RGB. Encoder-skipped frames are represented as unchanged
+updates, preserving receiver-paced request/response semantics while allowing
+rate control to shed work.
+
+The deterministic 1920×1080, 120-frame motion workload at a 20 Mbit/s target
+measured 46.09 overall frames/s on the Apple M1 development machine. Encode was
+21.42 ms median / 23.18 ms p95, decode was 7.63 / 9.97 ms, and projected 60 fps
+wire rate was 25.04 Mbit/s. The same QOI workload projected 1492.56 Mbit/s.
+
+This is the first evidence that Ascry's negotiated stream can approach a
+practical game-streaming bitrate, and it independently validates H.264 framing,
+keyframe state, lossy color conversion, decoding, and skipped-frame behavior.
+Software encode still misses the 16.67 ms 60 fps budget, so this result does not
+satisfy the Moonlight-class performance invariant. The reference path is an
+explicit host opt-in; weak hosts retain adaptive QOI by default, and native
+hardware encoders should implement the same H.264 media family.
+
 ## 2026-08-13: Linux X11 host to macOS viewer
 
 ### Environment

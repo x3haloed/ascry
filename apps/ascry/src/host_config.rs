@@ -3,6 +3,8 @@ use std::fs::{self, OpenOptions};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
+use ascry_protocol::MediaMode;
+
 pub struct HostConfig {
     pub identity_path: PathBuf,
     pub log_path: Option<PathBuf>,
@@ -10,6 +12,7 @@ pub struct HostConfig {
     pub bind_address: String,
     pub target_fps: u32,
     pub display: Option<String>,
+    pub media_mode: MediaMode,
 }
 
 pub struct AuthorizedClient {
@@ -72,6 +75,7 @@ fn parse(contents: &str, base: &Path) -> Result<HostConfig, Box<dyn Error>> {
     let mut bind_address = "127.0.0.1:4949".to_owned();
     let mut target_fps = 30;
     let mut display = None;
+    let mut media_mode = MediaMode::AdaptiveQoi;
     for (index, raw_line) in contents.lines().enumerate() {
         let line = raw_line.strip_prefix('\u{feff}').unwrap_or(raw_line).trim();
         if line.is_empty() || line.starts_with('#') {
@@ -127,6 +131,13 @@ fn parse(contents: &str, base: &Path) -> Result<HostConfig, Box<dyn Error>> {
             "bind" => value.clone_into(&mut bind_address),
             "target_fps" => target_fps = value.parse()?,
             "display" => display = Some(value.to_owned()),
+            "media" => {
+                media_mode = match value {
+                    "adaptive-qoi" => MediaMode::AdaptiveQoi,
+                    "h264" => MediaMode::H264,
+                    _ => return Err("host media must be adaptive-qoi or h264".into()),
+                };
+            }
             _ => return Err(format!("unknown host config key '{key}'").into()),
         }
     }
@@ -143,6 +154,7 @@ fn parse(contents: &str, base: &Path) -> Result<HostConfig, Box<dyn Error>> {
         bind_address,
         target_fps,
         display,
+        media_mode,
     })
 }
 
@@ -158,7 +170,7 @@ mod tests {
         let key = "11".repeat(32);
         let config = parse(
             &format!(
-                "identity = host.key\nlog = logs/host.log\nauthorized_client = macbook {key}\nauthorized_client = travel-laptop {}\nbind = 0.0.0.0:4949\ntarget_fps = 60\ndisplay = :0\n",
+                "identity = host.key\nlog = logs/host.log\nauthorized_client = macbook {key}\nauthorized_client = travel-laptop {}\nbind = 0.0.0.0:4949\ntarget_fps = 60\ndisplay = :0\nmedia = h264\n",
                 "22".repeat(32),
             ),
             Path::new("/etc/ascry"),
@@ -174,6 +186,7 @@ mod tests {
         assert_eq!(config.display.as_deref(), Some(":0"));
         assert_eq!(config.authorized_clients.len(), 2);
         assert_eq!(config.authorized_clients[0].name, "macbook");
+        assert_eq!(config.media_mode, ascry_protocol::MediaMode::H264);
     }
 
     #[test]
