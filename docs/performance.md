@@ -4,6 +4,14 @@ These are dated observations from real hardware, not release targets. Repeat
 the documented commands after changes to capture, representation, transport,
 or rendering.
 
+After the Windows handheld returned to AC power without thermal throttling, the
+installed `0982bbc` host and stable installed macOS client completed a fresh
+120-frame authenticated Adaptive-QOI session at the normal 30 fps cap. It
+delivered 27.94 fps at 0.37 Mbit/s on the mostly static 1920×1080 desktop;
+capture was 1.41/5.68 ms, encode 1.32/2.72 ms, and request-to-receive
+34.23/41.79 ms p50/p95. This is the current unthrottled compatibility baseline,
+not a full-motion or high-performance codec measurement.
+
 ## 2026-08-13: AC-powered Windows encoder boundary
 
 The Windows handheld was placed on AC power with normal thermals and its Turbo
