@@ -64,7 +64,7 @@ Forward the port from a macOS client:
 ssh -N -L 4949:127.0.0.1:4949 your-linux-host
 ```
 
-Then launch the viewer in another terminal:
+Then launch the viewer on macOS or Linux in another terminal:
 
 ```sh
 cargo run --release --bin ascry -- \
@@ -73,7 +73,7 @@ cargo run --release --bin ascry -- \
 
 Press Escape or close the window to disconnect.
 
-While the macOS viewer is focused, its pointer, buttons, wheel, and common
+While the viewer is focused, its pointer, buttons, wheel, and common
 keyboard keys control the authorized Linux X11 console. Escape is sent to the
 remote computer; close the viewer window to disconnect. Moving focus away from
 the viewer releases all remotely held keys and buttons.
@@ -81,6 +81,10 @@ the viewer releases all remotely held keys and buttons.
 The prototype adapts ordinary desktop updates by sending a QOI-encoded changed
 region when it is smaller than a complete frame, an unchanged marker for a
 static desktop, and a complete frame when broad changes make that cheaper.
+
+The Linux viewer was exercised in the real Debian X11 graphical session on
+2026-08-13. Current implemented roles are Linux host/client and macOS client;
+macOS hosting and both Windows roles remain in progress.
 
 ## Linux host autostart
 

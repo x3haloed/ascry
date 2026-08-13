@@ -41,7 +41,7 @@ pub enum EndpointRole {
     Host,
 }
 
-/// Capabilities that are intentionally true for every supported desktop build.
+/// Endpoint roles currently implemented for a desktop build.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct DesktopCapabilities {
     pub platform: Platform,
@@ -50,13 +50,25 @@ pub struct DesktopCapabilities {
 }
 
 impl DesktopCapabilities {
-    /// Returns the baseline contract for a supported desktop platform.
+    /// Returns capabilities supported by the current implementation.
     #[must_use]
-    pub const fn supported(platform: Platform) -> Self {
-        Self {
-            platform,
-            can_host: true,
-            can_connect: true,
+    pub const fn implemented(platform: Platform) -> Self {
+        match platform {
+            Platform::Linux => Self {
+                platform,
+                can_host: true,
+                can_connect: true,
+            },
+            Platform::MacOs => Self {
+                platform,
+                can_host: false,
+                can_connect: true,
+            },
+            Platform::Windows => Self {
+                platform,
+                can_host: false,
+                can_connect: false,
+            },
         }
     }
 
@@ -74,25 +86,18 @@ impl DesktopCapabilities {
 mod tests {
     use super::{DesktopCapabilities, EndpointRole, Platform};
 
-    const SUPPORTED_PLATFORMS: [Platform; 3] =
-        [Platform::Linux, Platform::MacOs, Platform::Windows];
-
     #[test]
-    fn every_supported_desktop_can_host_and_connect() {
-        for platform in SUPPORTED_PLATFORMS {
-            let capabilities = DesktopCapabilities::supported(platform);
-            assert!(capabilities.supports(EndpointRole::Host));
-            assert!(capabilities.supports(EndpointRole::Client));
-        }
-    }
+    fn capability_matrix_matches_available_backends() {
+        let linux = DesktopCapabilities::implemented(Platform::Linux);
+        assert!(linux.supports(EndpointRole::Host));
+        assert!(linux.supports(EndpointRole::Client));
 
-    #[test]
-    fn every_supported_desktop_pair_is_compatible() {
-        for host in SUPPORTED_PLATFORMS {
-            for client in SUPPORTED_PLATFORMS {
-                assert!(DesktopCapabilities::supported(host).supports(EndpointRole::Host));
-                assert!(DesktopCapabilities::supported(client).supports(EndpointRole::Client));
-            }
-        }
+        let macos = DesktopCapabilities::implemented(Platform::MacOs);
+        assert!(!macos.supports(EndpointRole::Host));
+        assert!(macos.supports(EndpointRole::Client));
+
+        let windows = DesktopCapabilities::implemented(Platform::Windows);
+        assert!(!windows.supports(EndpointRole::Host));
+        assert!(!windows.supports(EndpointRole::Client));
     }
 }

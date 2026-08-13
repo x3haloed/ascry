@@ -146,7 +146,7 @@ fn main() {
         std::process::exit(1);
     };
 
-    let capabilities = DesktopCapabilities::supported(platform);
+    let capabilities = DesktopCapabilities::implemented(platform);
     println!("Ascry platform probe");
     println!("platform: {platform}");
     println!("host: {}", capabilities.supports(EndpointRole::Host));

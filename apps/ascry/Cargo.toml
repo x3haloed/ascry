@@ -17,5 +17,8 @@ qoi = "0.4.1"
 [target.'cfg(target_os = "macos")'.dependencies]
 minifb = { version = "0.28.0", default-features = false }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+minifb = { version = "0.28.0", default-features = false, features = ["x11"] }
+
 [lints]
 workspace = true

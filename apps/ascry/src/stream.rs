@@ -1,14 +1,14 @@
 use std::error::Error;
 use std::io::Write as _;
 use std::net::TcpListener;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 use std::net::TcpStream;
 use std::time::{Duration, Instant};
 
 use ascry_protocol::{
     Codec, FrameHeader, MessageType, message_type, read_frame_request, read_input_event,
 };
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 use ascry_protocol::{InputEvent, PointerButton, write_frame_request, write_input_event};
 use ascry_session::{SecureChannel, StaticIdentity};
 
@@ -106,7 +106,7 @@ fn micros(duration: Duration) -> u32 {
     u32::try_from(duration.as_micros()).unwrap_or(u32::MAX)
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 #[allow(
     clippy::too_many_lines,
     reason = "viewer loop remains cohesive until the alpha UI state is extracted"
@@ -305,7 +305,7 @@ fn changed_bounds(old: &[u8], new: &[u8], width: u16, height: u16) -> Option<(u1
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 fn apply_region_update(
     display_pixels: &mut [u32],
     frame_width: u16,
@@ -343,7 +343,7 @@ fn apply_region_update(
     Ok(())
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 #[allow(
     clippy::too_many_arguments,
     reason = "input snapshots are explicit until the client state becomes its own type"
@@ -438,7 +438,7 @@ fn send_window_input(
     Ok(())
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 fn send_input(
     channel: &mut SecureChannel<TcpStream>,
     event: InputEvent,
@@ -449,7 +449,7 @@ fn send_input(
     Ok(())
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 #[allow(
     clippy::cast_precision_loss,
     clippy::cast_possible_truncation,
@@ -465,7 +465,7 @@ fn normalize_pointer(position: f32, window_extent: usize, _frame_extent: u16) ->
     normalized.round() as u16
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 #[allow(
     clippy::cast_possible_truncation,
     reason = "the rounded wheel value is clamped to the i16 range before conversion"
@@ -476,7 +476,7 @@ fn scroll_steps(value: f32) -> i16 {
         .clamp(f32::from(i16::MIN), f32::from(i16::MAX)) as i16
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 #[allow(clippy::too_many_lines, reason = "explicit HID mapping is auditable")]
 fn key_to_hid_usage(key: minifb::Key) -> Option<u16> {
     use minifb::Key;
@@ -583,7 +583,7 @@ fn key_to_hid_usage(key: minifb::Key) -> Option<u16> {
     })
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 pub fn view(
     _address: &str,
     _identity: &StaticIdentity,
@@ -636,7 +636,7 @@ mod tests {
         assert_eq!(changed_bounds(&old, &new, 5, 4), Some((1, 1, 3, 3)));
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     #[test]
     fn region_update_reconstructs_the_new_frame() {
         let old = vec![0; 64 * 64 * 3];
@@ -650,7 +650,7 @@ mod tests {
         assert_eq!(display[20 * 64 + 10], 0x00ff_0102);
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     #[test]
     fn region_update_rejects_out_of_bounds_metadata() {
         let payload = [0, 63, 0, 63, 0, 2, 0, 2];
