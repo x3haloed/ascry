@@ -19,6 +19,14 @@ and resumed at 28–29 polls/s without being relaunched. This exercises the same
 window-preserving recovery path used after Wi-Fi, VPN, and host-reboot
 interruptions.
 
+The complementary cold-start case was then exercised by stopping the Windows
+host before launching the macOS client. The client created its status window,
+reported bounded retries after the initial three-second connection timeout,
+and remained alive. Starting the scheduled host underneath that same process
+caused it to authenticate, negotiate Adaptive QOI, and render at its adaptive
+cadence without relaunch. This distinguishes startup recovery from the already
+verified interruption of an established session.
+
 ## 2026-08-13: AC-powered Windows encoder boundary
 
 The Windows handheld was placed on AC power with normal thermals and its Turbo

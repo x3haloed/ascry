@@ -32,6 +32,10 @@ use ascry_session::{SecureChannel, SecureSender, StaticIdentity};
 
 #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
 const SESSION_IO_TIMEOUT: Duration = Duration::from_secs(15);
+#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
+const STATUS_SURFACE_WIDTH: usize = 960;
+#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
+const STATUS_SURFACE_HEIGHT: usize = 540;
 const DEFAULT_VIDEO_BITRATE_BPS: u32 = 20_000_000;
 const DEFAULT_VIDEO_BITRATE_KBPS: u32 = DEFAULT_VIDEO_BITRATE_BPS / 1_000;
 
@@ -901,7 +905,7 @@ pub fn view(
     identity: &StaticIdentity,
     expected_host: &[u8; 32],
 ) -> Result<(), Box<dyn Error>> {
-    let mut window = None;
+    let mut window = Some(open_viewer_window("Ascry — connecting")?);
     view_attempt(address, identity, expected_host, &mut window, &mut || {})
 }
 
@@ -913,7 +917,7 @@ pub fn view_reconnecting(
     reconnect_for: Duration,
 ) -> Result<(), Box<dyn Error>> {
     let mut outage_started = None;
-    let mut window = None;
+    let mut window = Some(open_viewer_window("Ascry — connecting")?);
     loop {
         let mut established = false;
         match view_attempt(address, identity, expected_host, &mut window, &mut || {
@@ -946,6 +950,25 @@ pub fn view_reconnecting(
             }
         }
     }
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
+fn open_viewer_window(title: &str) -> Result<minifb::Window, Box<dyn Error>> {
+    let mut window = minifb::Window::new(
+        title,
+        STATUS_SURFACE_WIDTH,
+        STATUS_SURFACE_HEIGHT,
+        minifb::WindowOptions {
+            resize: true,
+            ..minifb::WindowOptions::default()
+        },
+    )?;
+    window.update_with_buffer(
+        &vec![0x10_10_18; STATUS_SURFACE_WIDTH * STATUS_SURFACE_HEIGHT],
+        STATUS_SURFACE_WIDTH,
+        STATUS_SURFACE_HEIGHT,
+    )?;
+    Ok(window)
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
@@ -995,6 +1018,9 @@ fn view_attempt(
     let mut channel = SecureChannel::connect(stream, identity)?;
     channel.require_remote(expected_host)?;
     let selection = negotiate_media(&mut channel, 60)?;
+    if let Some(window) = window.as_mut() {
+        window.set_title("Ascry — connected — waiting for desktop");
+    }
     let mut frame_request = Vec::new();
     let mut cadence = if selection.mode == MediaMode::H264 {
         CadenceController::new(selection.maximum_fps)

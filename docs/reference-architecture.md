@@ -185,3 +185,10 @@ semantics are shared.
 Ascry should not seek one lowest-common-denominator backend. Shared traits and
 messages should express capabilities while macOS, Windows, X11, Wayland, and
 headless implementations remain replaceable.
+
+The current alpha presenter likewise owns its window independently of any one
+transport attempt or remote framebuffer size. It can expose connection state
+before a session exists, retain user-selected sizing across frame and session
+changes, and hand decoded pixels to the minifb implementation. A future native
+UI can replace that presenter without changing authentication, transport,
+codec, capture, or input authorities.
