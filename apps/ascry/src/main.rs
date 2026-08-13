@@ -50,6 +50,14 @@ fn main() {
             }
             return;
         }
+        Some(command) if command == std::ffi::OsStr::new("benchmark-capture-conversion") => {
+            let frame_count = parse_benchmark_argument(&mut arguments, 120);
+            if let Err(error) = hardware::benchmark_capture_conversion(frame_count) {
+                eprintln!("hardware capture conversion benchmark failed: {error}");
+                std::process::exit(1);
+            }
+            return;
+        }
         Some(command) if command == std::ffi::OsStr::new("benchmark-media") => {
             let width = parse_benchmark_argument(&mut arguments, 1920);
             let height = parse_benchmark_argument(&mut arguments, 1080);

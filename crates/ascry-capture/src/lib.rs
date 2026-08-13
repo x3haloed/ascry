@@ -36,6 +36,7 @@ pub trait CaptureSource {
 
 /// A retained Windows GPU frame for media backends that can avoid CPU readback.
 #[cfg(target_os = "windows")]
+#[derive(Clone)]
 pub struct D3d11CaptureFrame {
     pub device: ::windows::Win32::Graphics::Direct3D11::ID3D11Device,
     pub texture: ::windows::Win32::Graphics::Direct3D11::ID3D11Texture2D,

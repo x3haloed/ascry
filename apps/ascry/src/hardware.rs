@@ -116,6 +116,159 @@ pub fn benchmark_h264(
     }
 }
 
+#[cfg_attr(
+    target_os = "windows",
+    allow(
+        unsafe_code,
+        reason = "audited D3D11 video-processor diagnostic kept cohesive"
+    )
+)]
+#[allow(
+    clippy::too_many_lines,
+    reason = "Windows implementation is one cohesive diagnostic boundary"
+)]
+pub fn benchmark_capture_conversion(frame_count: u16) -> Result<(), Box<dyn Error>> {
+    #[cfg(not(target_os = "windows"))]
+    return {
+        let _ = frame_count;
+        Err("hardware capture conversion is currently implemented on Windows".into())
+    };
+
+    #[cfg(target_os = "windows")]
+    unsafe {
+        use std::mem::ManuallyDrop;
+        use std::time::Instant;
+
+        use windows::Win32::Graphics::Direct3D11::{
+            D3D11_BIND_RENDER_TARGET, D3D11_BIND_VIDEO_ENCODER, D3D11_TEX2D_VPIV, D3D11_TEX2D_VPOV,
+            D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT, D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE,
+            D3D11_VIDEO_PROCESSOR_CONTENT_DESC, D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC,
+            D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC, D3D11_VIDEO_PROCESSOR_STREAM,
+            D3D11_VIDEO_USAGE_OPTIMAL_SPEED, D3D11_VPIV_DIMENSION_TEXTURE2D,
+            D3D11_VPOV_DIMENSION_TEXTURE2D, ID3D11DeviceContext, ID3D11VideoContext,
+            ID3D11VideoDevice,
+        };
+        use windows::Win32::Graphics::Dxgi::Common::{
+            DXGI_FORMAT_NV12, DXGI_RATIONAL, DXGI_SAMPLE_DESC,
+        };
+        use windows::core::Interface as _;
+
+        if frame_count == 0 {
+            return Err("frame count must be greater than zero".into());
+        }
+        let mut capture = ascry_capture::open_d3d11_physical_console()?;
+        let first = capture.capture_d3d11()?;
+        let video_device: ID3D11VideoDevice = first.device.cast()?;
+        let context: ID3D11DeviceContext = first.device.GetImmediateContext()?;
+        let video_context: ID3D11VideoContext = context.cast()?;
+        let rate = DXGI_RATIONAL {
+            Numerator: 60,
+            Denominator: 1,
+        };
+        let content_desc = D3D11_VIDEO_PROCESSOR_CONTENT_DESC {
+            InputFrameFormat: D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE,
+            InputFrameRate: rate,
+            InputWidth: u32::from(first.width),
+            InputHeight: u32::from(first.height),
+            OutputFrameRate: rate,
+            OutputWidth: u32::from(first.width),
+            OutputHeight: u32::from(first.height),
+            Usage: D3D11_VIDEO_USAGE_OPTIMAL_SPEED,
+        };
+        let enumerator = video_device.CreateVideoProcessorEnumerator(&raw const content_desc)?;
+        let processor = video_device.CreateVideoProcessor(&enumerator, 0)?;
+        let output_desc = D3D11_TEXTURE2D_DESC {
+            Width: u32::from(first.width),
+            Height: u32::from(first.height),
+            MipLevels: 1,
+            ArraySize: 1,
+            Format: DXGI_FORMAT_NV12,
+            SampleDesc: DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            },
+            Usage: D3D11_USAGE_DEFAULT,
+            BindFlags: u32::try_from((D3D11_BIND_RENDER_TARGET | D3D11_BIND_VIDEO_ENCODER).0)?,
+            CPUAccessFlags: 0,
+            MiscFlags: 0,
+        };
+        let mut output_texture = None;
+        first.device.CreateTexture2D(
+            &raw const output_desc,
+            None,
+            Some(&raw mut output_texture),
+        )?;
+        let output_texture = output_texture.ok_or("D3D11 returned no NV12 output texture")?;
+        let output_view_desc = D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC {
+            ViewDimension: D3D11_VPOV_DIMENSION_TEXTURE2D,
+            Anonymous:
+                windows::Win32::Graphics::Direct3D11::D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC_0 {
+                    Texture2D: D3D11_TEX2D_VPOV { MipSlice: 0 },
+                },
+        };
+        let mut output_view = None;
+        video_device.CreateVideoProcessorOutputView(
+            &output_texture,
+            &enumerator,
+            &raw const output_view_desc,
+            Some(&raw mut output_view),
+        )?;
+        let output_view = output_view.ok_or("D3D11 returned no video output view")?;
+        let input_view_desc = D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC {
+            FourCC: 0,
+            ViewDimension: D3D11_VPIV_DIMENSION_TEXTURE2D,
+            Anonymous:
+                windows::Win32::Graphics::Direct3D11::D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC_0 {
+                    Texture2D: D3D11_TEX2D_VPIV {
+                        MipSlice: 0,
+                        ArraySlice: 0,
+                    },
+                },
+        };
+        let started = Instant::now();
+        let mut changed = u16::from(first.changed);
+        for index in 0..frame_count {
+            let frame = if index == 0 {
+                first.clone()
+            } else {
+                capture.capture_d3d11()?
+            };
+            changed = changed.saturating_add(u16::from(index != 0 && frame.changed));
+            let mut input_view = None;
+            video_device.CreateVideoProcessorInputView(
+                &frame.texture,
+                &enumerator,
+                &raw const input_view_desc,
+                Some(&raw mut input_view),
+            )?;
+            let input_view = input_view.ok_or("D3D11 returned no video input view")?;
+            let stream = D3D11_VIDEO_PROCESSOR_STREAM {
+                Enable: true.into(),
+                pInputSurface: ManuallyDrop::new(Some(input_view)),
+                ..Default::default()
+            };
+            video_context.VideoProcessorBlt(
+                &processor,
+                &output_view,
+                u32::from(index),
+                &[stream],
+            )?;
+        }
+        let elapsed = started.elapsed();
+        println!("capture_backend: {}", capture.backend_name());
+        println!("conversion: d3d11-bgra-to-nv12-video-processor");
+        println!("dimensions: {}x{}", output_desc.Width, output_desc.Height);
+        println!("frames: {frame_count}");
+        println!("changed_frames: {changed}");
+        println!(
+            "pipeline_fps: {:.2}",
+            f64::from(frame_count) / elapsed.as_secs_f64()
+        );
+        println!("elapsed_ms: {:.2}", elapsed.as_secs_f64() * 1_000.0);
+        Ok(())
+    }
+}
+
 #[cfg(target_os = "windows")]
 #[allow(
     unsafe_code,
