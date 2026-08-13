@@ -1,0 +1,38 @@
+use std::error::Error;
+use std::net::ToSocketAddrs as _;
+use std::path::Path;
+use std::time::Instant;
+
+pub fn host(config_path: &Path) -> Result<(), Box<dyn Error>> {
+    let config = super::host_config::load(config_path)?;
+    let identity = super::identity::load(&config.identity_path)?;
+    let resolved: Vec<_> = config.bind_address.to_socket_addrs()?.collect();
+    if resolved.is_empty() {
+        return Err("host bind address did not resolve".into());
+    }
+    let capture_started = Instant::now();
+    let frame = ascry_capture::capture_physical_console(config.display.as_deref())?;
+    let capture_elapsed = capture_started.elapsed();
+    let _input = ascry_input::open_physical_console(config.display.as_deref())?;
+
+    println!("Ascry host diagnostic: ready");
+    println!(
+        "host_public_key: {}",
+        super::identity::encode_key(identity.public_key())
+    );
+    println!("authorized_devices: {}", config.authorized_clients.len());
+    for client in &config.authorized_clients {
+        println!("authorized_device: {}", client.name);
+    }
+    println!("bind: {}", config.bind_address);
+    println!("resolved_bind_addresses: {}", resolved.len());
+    println!("target_fps: {}", config.target_fps);
+    println!(
+        "display: {}",
+        config.display.as_deref().unwrap_or("system default")
+    );
+    println!("capture_dimensions: {}x{}", frame.width, frame.height);
+    println!("capture_ms: {:.2}", capture_elapsed.as_secs_f64() * 1_000.0);
+    println!("input_backend: available");
+    Ok(())
+}

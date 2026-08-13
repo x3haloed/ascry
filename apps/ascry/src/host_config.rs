@@ -1,5 +1,6 @@
 use std::error::Error;
-use std::fs;
+use std::fs::{self, OpenOptions};
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
 pub struct HostConfig {
@@ -18,6 +19,49 @@ pub struct AuthorizedClient {
 pub fn load(path: &Path) -> Result<HostConfig, Box<dyn Error>> {
     let contents = fs::read_to_string(path)?;
     parse(&contents, path.parent().unwrap_or_else(|| Path::new(".")))
+}
+
+pub fn create(
+    path: &Path,
+    client_name: &str,
+    client_key: &[u8; 32],
+) -> Result<ascry_session::StaticIdentity, Box<dyn Error>> {
+    if path.exists() {
+        return Err(format!("host configuration already exists: {}", path.display()).into());
+    }
+    let directory = path.parent().unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(directory)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        fs::set_permissions(directory, fs::Permissions::from_mode(0o700))?;
+    }
+    let identity_path = directory.join("host.key");
+    if identity_path.exists() {
+        return Err(format!("host identity already exists: {}", identity_path.display()).into());
+    }
+    let key = super::identity::encode_key(client_key);
+    let contents = format!(
+        "# Ascry personal host configuration\nidentity = host.key\nauthorized_client = {client_name} {key}\nbind = 127.0.0.1:4949\ntarget_fps = 30\n{}",
+        if cfg!(target_os = "linux") {
+            "display = :0\n"
+        } else {
+            ""
+        },
+    );
+    parse(&contents, directory)?;
+    let identity = super::identity::create(&identity_path)?;
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.mode(0o600);
+    }
+    let mut file = options.open(path)?;
+    file.write_all(contents.as_bytes())?;
+    file.flush()?;
+    Ok(identity)
 }
 
 fn parse(contents: &str, base: &Path) -> Result<HostConfig, Box<dyn Error>> {
@@ -93,9 +137,10 @@ fn parse(contents: &str, base: &Path) -> Result<HostConfig, Box<dyn Error>> {
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
     use std::path::Path;
 
-    use super::parse;
+    use super::{create, parse};
 
     #[test]
     fn parses_service_configuration_and_relative_identity() {
@@ -144,5 +189,28 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn creates_a_reloadable_non_overwriting_host() {
+        let directory = std::env::temp_dir().join(format!(
+            "ascry-host-config-test-{}-{}",
+            std::process::id(),
+            std::thread::current().name().unwrap_or("unnamed")
+        ));
+        let _ = fs::remove_dir_all(&directory);
+        let path = directory.join("host.conf");
+        let identity = create(&path, "owner-laptop", &[0x33; 32]).unwrap();
+        let loaded = super::load(&path).unwrap();
+        assert_eq!(loaded.authorized_clients[0].name, "owner-laptop");
+        assert_eq!(loaded.authorized_clients[0].key, [0x33; 32]);
+        assert_eq!(
+            crate::identity::load(&loaded.identity_path)
+                .unwrap()
+                .public_key(),
+            identity.public_key()
+        );
+        assert!(create(&path, "other", &[0x44; 32]).is_err());
+        fs::remove_dir_all(directory).unwrap();
     }
 }

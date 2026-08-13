@@ -51,6 +51,20 @@ the identity's public key; the private key remains in the named file:
 cargo run --release --bin ascry -- identity create ascry-identity.key
 ```
 
+For a durable host, initialize its private identity and first named client
+authorization without hand-editing key material:
+
+```sh
+cargo run --release --bin ascry -- \
+  host-init ~/.config/ascry/host.conf macbook CLIENT_PUBLIC_KEY
+cargo run --release --bin ascry -- \
+  doctor host ~/.config/ascry/host.conf
+```
+
+`host-init` refuses to overwrite an existing configuration or identity. The
+doctor command resolves the bind address, captures the physical console, opens
+the input backend, and reports the configured device names and capture timing.
+
 On an X11 Linux host:
 
 ```sh
@@ -91,17 +105,16 @@ Accessibility permission for capture and input respectively.
 ## Linux host autostart
 
 The repository includes a systemd user-service template for development hosts.
-Install an optimized binary, configuration, and unit with:
+Install an optimized binary and unit with:
 
 ```sh
 install -Dm755 target/release/ascry ~/.local/bin/ascry
-install -Dm600 packaging/linux/host.conf.example ~/.config/ascry/host.conf
 install -Dm644 packaging/linux/ascry-host.service \
   ~/.config/systemd/user/ascry-host.service
 ```
 
-Create `~/.config/ascry/host.key`, replace the named client public key in
-`host.conf`, and repeat `authorized_client = DEVICE_NAME PUBLIC_KEY` for each
+Use `host-init` above instead of installing the example configuration when
+starting fresh. Repeat `authorized_client = DEVICE_NAME PUBLIC_KEY` for each
 personal computer that may connect. Removing a line revokes that device the
 next time the service starts. Then enable the host:
 

@@ -5,6 +5,7 @@ use std::io::{BufWriter, Write as _};
 use std::path::Path;
 use std::time::Instant;
 
+mod diagnostics;
 mod host_config;
 mod identity;
 mod stream;
@@ -69,6 +70,47 @@ fn main() {
             });
             if let Err(error) = result {
                 eprintln!("host failed: {error}");
+                std::process::exit(1);
+            }
+            return;
+        }
+        Some(command) if command == std::ffi::OsStr::new("host-init") => {
+            let Some(config_path) = arguments.next() else {
+                exit_with_usage("host-init requires CONFIG_PATH CLIENT_NAME CLIENT_PUBLIC_KEY");
+            };
+            let Some(client_name) = arguments.next().and_then(|value| value.into_string().ok())
+            else {
+                exit_with_usage("host-init requires a client device name");
+            };
+            let Some(client_key) = arguments.next().and_then(|value| value.into_string().ok())
+            else {
+                exit_with_usage("host-init requires a client public key");
+            };
+            let result = identity::parse_public(&client_key).and_then(|client_key| {
+                host_config::create(Path::new(&config_path), &client_name, &client_key)
+            });
+            match result {
+                Ok(identity) => println!("{}", identity::encode_key(identity.public_key())),
+                Err(error) => {
+                    eprintln!("host initialization failed: {error}");
+                    std::process::exit(1);
+                }
+            }
+            return;
+        }
+        Some(command) if command == std::ffi::OsStr::new("doctor") => {
+            let operation = arguments.next();
+            let Some(config_path) = arguments.next() else {
+                exit_with_usage("doctor host requires CONFIG_PATH");
+            };
+            let result = match operation.as_deref() {
+                Some(operation) if operation == std::ffi::OsStr::new("host") => {
+                    diagnostics::host(Path::new(&config_path))
+                }
+                _ => exit_with_usage("doctor requires host and CONFIG_PATH"),
+            };
+            if let Err(error) = result {
+                eprintln!("host diagnostic failed: {error}");
                 std::process::exit(1);
             }
             return;
