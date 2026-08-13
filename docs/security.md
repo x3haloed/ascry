@@ -23,6 +23,10 @@ not a claim that Ascry has received an independent security audit.
 - Protocol-v4 frame requests reject cadence outside 2–240 fps and bitrate
   outside 250–100,000 kbit/s. The host independently clamps applied H.264
   bitrate to 20,000 kbit/s.
+- `text-probe` is bounded to 2048 printable ASCII bytes and translates them to
+  ordinary authenticated physical-key events. It adds no remote shell or
+  clipboard authority; every key is explicitly released and the sequence ends
+  with `ReleaseAll`.
 - Unix private-key files are created with mode `0600`, and in-memory identity
   values are zeroized when dropped.
 - The host binds to loopback by default. The current operating procedure uses

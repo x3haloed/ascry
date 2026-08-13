@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Ascry motion workload</title>
+<style>
+  html, body, canvas { width: 100%; height: 100%; margin: 0; overflow: hidden; }
+  body { background: #000; }
+  #status {
+    position: fixed; top: 20px; left: 24px; padding: 8px 12px;
+    color: white; background: rgb(0 0 0 / 70%); font: 24px system-ui;
+  }
+</style>
+<canvas id="surface"></canvas><div id="status">starting</div>
+<script>
+  const canvas = document.querySelector('#surface');
+  const context = canvas.getContext('2d', { alpha: false });
+  const status = document.querySelector('#status');
+  let frames = 0;
+  let measuredAt = performance.now();
+
+  function resize() {
+    canvas.width = innerWidth;
+    canvas.height = innerHeight;
+  }
+
+  function draw(now) {
+    const cell = 48;
+    const phase = Math.floor(now / 16.667);
+    for (let y = 0; y < canvas.height; y += cell) {
+      for (let x = 0; x < canvas.width; x += cell) {
+        const wave = (x * 3 + y * 5 + phase * 13) & 255;
+        context.fillStyle = `rgb(${wave}, ${(wave + phase * 3) & 255}, ${(255 - wave + phase) & 255})`;
+        context.fillRect(x, y, cell, cell);
+      }
+    }
+    frames++;
+    if (now - measuredAt >= 1000) {
+      status.textContent = `Ascry full-motion workload — ${(frames * 1000 / (now - measuredAt)).toFixed(1)} fps — Esc or Alt+F4 to close`;
+      frames = 0;
+      measuredAt = now;
+    }
+    requestAnimationFrame(draw);
+  }
+
+  addEventListener('resize', resize);
+  resize();
+  requestAnimationFrame(draw);
+</script>
+</html>

@@ -353,6 +353,17 @@ screenshot. `key-chord-probe` complements the single-key diagnostic when a
 safe shortcut must be verified; it sends explicit key-up events followed by
 `ReleaseAll`.
 
+For bounded automation that must type through the same physical-key input path,
+`text-probe` accepts 1–2048 printable ASCII bytes:
+
+```sh
+ascry text-probe CLIENT_KEY HOST_PUBLIC_KEY HOST:4949 'printable text'
+```
+
+It is authenticated, adds no clipboard or command-execution protocol, and
+releases every key plus a final `ReleaseAll`. Its effect depends on the focused
+application and active keyboard layout, just like local typing.
+
 `stream-benchmark` accepts optional frame-count and bitrate arguments, making
 the actual encrypted codec path reproducible at a constrained target:
 

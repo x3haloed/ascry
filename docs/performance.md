@@ -4,6 +4,42 @@ These are dated observations from real hardware, not release targets. Repeat
 the documented commands after changes to capture, representation, transport,
 or rendering.
 
+## 2026-08-13: AC-powered Windows full-motion production path
+
+`tools/motion-benchmark.html` is a deterministic browser workload whose entire
+visible 1920×1080 surface changes at 60 fps. It was launched on the Windows
+physical console using authenticated Ascry keyboard input. An authenticated
+remote capture independently confirmed the workload and its 60.0 fps local
+presentation before measurement.
+
+Two sequential 600-frame H.264 sessions exposed a hardware rate-control error.
+Although the receiver requested 2,000 and 500 kbit/s, both produced about
+4.8 Mbit/s and delivered 46–47 fps; hardware encode p95 exceeded 21 ms.
+`CODECAPI_AVEncCommonMeanBitRate` only governs CBR/VBR modes, but Ascry had left
+the AMD transform's mode implicit. The backend now selects CBR before setting
+its media type.
+
+| Target | Delivered | Wire rate | Capture p50/p95 | Encode p50/p95 | Decode p50/p95 | Receive p50/p95 |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 2,000 kbit/s | 54.94 fps | 1.91 Mbit/s | 0.18/0.27 ms | 6.58/7.90 ms | 6.17/7.35 ms | 27.87/38.32 ms |
+| 500 kbit/s | 55.03 fps | 1.68 Mbit/s | 0.18/0.30 ms | 6.51/8.37 ms | 6.09/7.06 ms | 28.29/40.15 ms |
+
+The 2 Mbit/s path now sustains roughly 55 decoded full-motion frames/s through
+capture, GPU conversion and encode, authenticated transport, portable decode,
+and receiver pacing. This is a credible high-performance alpha path, though not
+yet a 60 fps Moonlight-class presentation. The 500 kbit/s target still cannot
+constrain this deliberately high-entropy workload to its requested rate;
+adaptation must account for the encoder's achievable floor rather than treating
+a requested target as guaranteed delivery.
+
+This synthetic workload is intentionally more entropic than ordinary game
+content and does not exercise rendering contention. Two complementary gates are
+therefore required before claiming Moonlight-class performance: a looped,
+versioned gameplay clip for repeatable visual quality, bitrate, and frame-pacing
+comparisons; and a live game on the host to measure capture/encode behavior while
+the same GPU is rendering the workload. Keep those results distinct so codec
+behavior is not confused with GPU contention.
+
 After the Windows handheld returned to AC power without thermal throttling, the
 installed `0982bbc` host and stable installed macOS client completed a fresh
 120-frame authenticated Adaptive-QOI session at the normal 30 fps cap. It

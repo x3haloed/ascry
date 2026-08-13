@@ -718,6 +718,113 @@ pub fn probe_key_chord(
     Ok(())
 }
 
+/// Types bounded printable ASCII through one authenticated session.
+///
+/// This diagnostic deliberately models physical keys instead of adding a text or
+/// clipboard channel. Every key is released explicitly and `ReleaseAll` closes the
+/// sequence, so an interrupted probe cannot intentionally retain modifier state.
+pub fn probe_text(
+    address: &str,
+    identity: &StaticIdentity,
+    expected_host: &[u8; 32],
+    text: &str,
+) -> Result<(), Box<dyn Error>> {
+    const MAX_TEXT_BYTES: usize = 2_048;
+    if text.is_empty() || text.len() > MAX_TEXT_BYTES {
+        return Err("text probe requires 1 to 2048 printable ASCII bytes".into());
+    }
+    let keys = text.bytes().map(ascii_key).collect::<Result<Vec<_>, _>>()?;
+
+    let stream = crate::network::connect(address)?;
+    stream.set_nodelay(true)?;
+    let mut channel = SecureChannel::connect(stream, identity)?;
+    channel.require_remote(expected_host)?;
+    negotiate_media(&mut channel, 60)?;
+
+    let mut message = Vec::new();
+    for (usage, shifted) in keys {
+        let mut events = Vec::with_capacity(if shifted { 4 } else { 2 });
+        if shifted {
+            events.push(InputEvent::Key {
+                usage: 0xe1,
+                pressed: true,
+            });
+        }
+        events.push(InputEvent::Key {
+            usage,
+            pressed: true,
+        });
+        events.push(InputEvent::Key {
+            usage,
+            pressed: false,
+        });
+        if shifted {
+            events.push(InputEvent::Key {
+                usage: 0xe1,
+                pressed: false,
+            });
+        }
+        for event in events {
+            message.clear();
+            write_input_event(event, &mut message)?;
+            channel.send(&message)?;
+        }
+    }
+    message.clear();
+    write_input_event(InputEvent::ReleaseAll, &mut message)?;
+    channel.send(&message)?;
+    send_disconnect(&mut channel)?;
+    println!(
+        "authenticated text probe sent {} bytes to {address}",
+        text.len()
+    );
+    Ok(())
+}
+
+fn ascii_key(byte: u8) -> Result<(u16, bool), Box<dyn Error>> {
+    let key = match byte {
+        b'a'..=b'z' => (u16::from(byte - b'a') + 0x04, false),
+        b'A'..=b'Z' => (u16::from(byte - b'A') + 0x04, true),
+        b'1'..=b'9' => (u16::from(byte - b'1') + 0x1e, false),
+        b'0' => (0x27, false),
+        b' ' => (0x2c, false),
+        b'-' => (0x2d, false),
+        b'_' => (0x2d, true),
+        b'=' => (0x2e, false),
+        b'+' => (0x2e, true),
+        b'[' => (0x2f, false),
+        b'{' => (0x2f, true),
+        b']' => (0x30, false),
+        b'}' => (0x30, true),
+        b'\\' => (0x31, false),
+        b'|' => (0x31, true),
+        b';' => (0x33, false),
+        b':' => (0x33, true),
+        b'\'' => (0x34, false),
+        b'"' => (0x34, true),
+        b'`' => (0x35, false),
+        b'~' => (0x35, true),
+        b',' => (0x36, false),
+        b'<' => (0x36, true),
+        b'.' => (0x37, false),
+        b'>' => (0x37, true),
+        b'/' => (0x38, false),
+        b'?' => (0x38, true),
+        b'!' => (0x1e, true),
+        b'@' => (0x1f, true),
+        b'#' => (0x20, true),
+        b'$' => (0x21, true),
+        b'%' => (0x22, true),
+        b'^' => (0x23, true),
+        b'&' => (0x24, true),
+        b'*' => (0x25, true),
+        b'(' => (0x26, true),
+        b')' => (0x27, true),
+        _ => return Err(format!("text probe cannot type byte 0x{byte:02x}").into()),
+    };
+    Ok(key)
+}
+
 /// Captures and decodes one authenticated remote physical-console frame.
 ///
 /// # Errors
@@ -1640,7 +1747,18 @@ pub fn view(
 
 #[cfg(test)]
 mod tests {
-    use super::{host_target_bitrate_bps, viewer_title};
+    use super::{ascii_key, host_target_bitrate_bps, viewer_title};
+
+    #[test]
+    fn printable_ascii_maps_to_physical_hid_keys() {
+        assert_eq!(ascii_key(b'a').unwrap(), (0x04, false));
+        assert_eq!(ascii_key(b'Z').unwrap(), (0x1d, true));
+        assert_eq!(ascii_key(b'0').unwrap(), (0x27, false));
+        assert_eq!(ascii_key(b':').unwrap(), (0x33, true));
+        assert_eq!(ascii_key(b'\\').unwrap(), (0x31, false));
+        assert!(ascii_key(b'\n').is_err());
+        assert!(ascii_key(0x80).is_err());
+    }
 
     #[test]
     fn host_clamps_receiver_bitrate_without_raising_low_targets() {
