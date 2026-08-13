@@ -53,3 +53,10 @@ Keep only material, unresolved disagreements with reality.
 - **Uncertain:**
 - **Evidence:**
 -->
+
+### Windows pairing inherits a nonblocking accepted socket
+
+- **Expected:** A connection accepted from the nonblocking invitation listener would be suitable for the blocking Noise pairing handshake.
+- **Observed:** Live macOS-to-Windows pairing failed at the host with Winsock error 10035 and EOF at the client.
+- **Uncertain:** Whether explicitly returning the accepted socket to blocking mode fully restores pairing behavior across all three platforms.
+- **Evidence:** The one-shot pairing attempt against the installed Windows `2955edb` host through an SSH loopback forward.

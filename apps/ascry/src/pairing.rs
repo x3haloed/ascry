@@ -1,5 +1,5 @@
 use std::error::Error;
-use std::net::TcpListener;
+use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -40,19 +40,7 @@ pub fn host(
     println!("pairing_invitation: {}", encode_invitation(&invitation));
     println!("pairing_status: waiting up to five minutes for one device");
     listener.set_nonblocking(true)?;
-    let deadline = Instant::now() + INVITATION_LIFETIME;
-    let (stream, peer) = loop {
-        match listener.accept() {
-            Ok(connection) => break connection,
-            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                if Instant::now() >= deadline {
-                    return Err("pairing invitation expired before use".into());
-                }
-                std::thread::sleep(Duration::from_millis(100));
-            }
-            Err(error) => return Err(error.into()),
-        }
-    };
+    let (stream, peer) = accept_before(&listener, Instant::now() + INVITATION_LIFETIME)?;
     stream.set_nodelay(true)?;
     let mut channel = SecureChannel::accept_pairing(stream, &identity, &secret)?;
     let request = channel.receive()?;
@@ -63,6 +51,29 @@ pub fn host(
     crate::service::reload_host_authorization()?;
     println!("pairing_status: host authorization reloaded");
     Ok(())
+}
+
+fn accept_before(
+    listener: &TcpListener,
+    deadline: Instant,
+) -> Result<(TcpStream, SocketAddr), Box<dyn Error>> {
+    loop {
+        match listener.accept() {
+            Ok((stream, peer)) => {
+                // Windows propagates the listener's nonblocking mode to accepted sockets.
+                // Noise uses blocking Read/Write, so normalize this platform difference.
+                stream.set_nonblocking(false)?;
+                return Ok((stream, peer));
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                if Instant::now() >= deadline {
+                    return Err("pairing invitation expired before use".into());
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            Err(error) => return Err(error.into()),
+        }
+    }
 }
 
 pub fn client(config_path: &Path, device_name: &str, encoded: &str) -> Result<(), Box<dyn Error>> {
@@ -172,7 +183,14 @@ fn validate_address(address: &str) -> Result<(), Box<dyn Error>> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Invitation, encode_invitation, parse_invitation, read_request, request};
+    use std::io::{Read as _, Write as _};
+    use std::net::{TcpListener, TcpStream};
+    use std::thread;
+    use std::time::{Duration, Instant};
+
+    use super::{
+        Invitation, accept_before, encode_invitation, parse_invitation, read_request, request,
+    };
 
     #[test]
     fn invitation_and_request_round_trip_without_private_identity_material() {
@@ -191,5 +209,25 @@ mod tests {
         );
         assert!(request("bad name").is_err());
         assert!(parse_invitation("ascry-pair-v1|missing").is_err());
+    }
+
+    #[test]
+    fn accepted_pairing_socket_is_blocking_on_every_platform() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let server = thread::spawn(move || {
+            let (mut stream, _) =
+                accept_before(&listener, Instant::now() + Duration::from_secs(2)).unwrap();
+            let mut byte = [0];
+            stream.read_exact(&mut byte).unwrap();
+            stream.write_all(&byte).unwrap();
+        });
+        let mut client = TcpStream::connect(address).unwrap();
+        client.write_all(&[0x5a]).unwrap();
+        let mut byte = [0];
+        client.read_exact(&mut byte).unwrap();
+        assert_eq!(byte, [0x5a]);
+        server.join().unwrap();
     }
 }
