@@ -62,7 +62,7 @@ impl DesktopCapabilities {
             Platform::Windows => Self {
                 platform,
                 can_host: false,
-                can_connect: false,
+                can_connect: true,
             },
         }
     }
@@ -93,6 +93,6 @@ mod tests {
 
         let windows = DesktopCapabilities::implemented(Platform::Windows);
         assert!(!windows.supports(EndpointRole::Host));
-        assert!(!windows.supports(EndpointRole::Client));
+        assert!(windows.supports(EndpointRole::Client));
     }
 }

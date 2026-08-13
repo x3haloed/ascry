@@ -20,5 +20,8 @@ minifb = { version = "0.28.0", default-features = false }
 [target.'cfg(target_os = "linux")'.dependencies]
 minifb = { version = "0.28.0", default-features = false, features = ["x11"] }
 
+[target.'cfg(target_os = "windows")'.dependencies]
+minifb = { version = "0.28.0", default-features = false }
+
 [lints]
 workspace = true
