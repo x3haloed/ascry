@@ -30,3 +30,9 @@ DISPLAY=:0 cargo run --bin ascry -- capture ascry-frame.ppm
 
 The capture probe writes an uncompressed RGB PPM image so the OS capture path
 can be evaluated independently from future codec and transport choices.
+
+Measure full-frame capture independently from file, codec, and network costs:
+
+```sh
+DISPLAY=:0 cargo run --release --bin ascry -- benchmark-capture 120
+```
