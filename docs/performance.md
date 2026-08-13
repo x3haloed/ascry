@@ -101,3 +101,24 @@ regions were commonly 0.17–0.51 Mbit/s after a 26.6 Mbit/s initial-keyframe
 interval. This establishes compatibility evidence, not acceptable high-end
 performance; ScreenCaptureKit, native dirty-region metadata, and hardware video
 remain the intended macOS fast path.
+
+## 2026-08-13: Windows host to macOS viewer
+
+The Windows x64 application was built natively with the MSVC toolchain on the
+test machine. Its complete workspace tests, strict Clippy run, and optimized
+build passed. The host was then installed as a least-privilege interactive
+logon task and connected directly from the authenticated macOS viewer.
+
+The streamed image visibly matched the Windows physical console at 1920×1080.
+During a mostly static console session, polling was typically 25–28 fps,
+bandwidth approximately 0.01 Mbit/s, capture 9–30 ms, encode about 0.6 ms, and
+request-to-render 26–56 ms. The first changing interval was 17.7 fps at
+1.32 Mbit/s and 32.6 ms request-to-render. These measurements establish the
+GDI compatibility path and authenticated Windows interoperability; they do
+not characterize full-screen motion or the future GPU capture/video path.
+
+Launching capture from OpenSSH correctly failed with access denied because
+that process was outside the interactive desktop. The installed Task Scheduler
+host ran in session 2 as the logged-in owner and captured successfully, which
+validates the intended Windows session boundary. Live Windows input injection
+and Windows-as-viewer behavior remain separate acceptance gates.
