@@ -28,6 +28,19 @@ pub trait InputInjector {
     ///
     /// Returns an error when the platform cannot release injected state.
     fn release_all(&mut self) -> Result<(), Box<dyn Error>>;
+
+    /// Returns the physical-console pointer position when the backend can observe it.
+    ///
+    /// This optional diagnostic lets an interactive host verify that the operating
+    /// system accepted injected pointer input without imposing that capability on
+    /// every platform backend.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the platform cannot query its physical-console pointer.
+    fn pointer_position(&self) -> Result<Option<(i32, i32)>, Box<dyn Error>> {
+        Ok(None)
+    }
 }
 
 /// Opens the current platform's physical-console input backend.

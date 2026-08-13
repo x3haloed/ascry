@@ -4,6 +4,7 @@ use std::collections::HashSet;
 use std::error::Error;
 
 use ascry_protocol::{InputEvent, PointerButton};
+use windows::Win32::Foundation::POINT;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY,
     KEYEVENTF_KEYUP, KEYEVENTF_SCANCODE, MOUSE_EVENT_FLAGS, MOUSEEVENTF_ABSOLUTE,
@@ -11,6 +12,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_MOVE, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP,
     MOUSEEVENTF_VIRTUALDESK, MOUSEEVENTF_WHEEL, MOUSEINPUT, SendInput,
 };
+use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
 
 use crate::InputInjector;
 
@@ -116,6 +118,12 @@ impl InputInjector for WindowsInput {
             Self::send_button(button, false)?;
         }
         Ok(())
+    }
+
+    fn pointer_position(&self) -> Result<Option<(i32, i32)>, Box<dyn Error>> {
+        let mut point = POINT::default();
+        unsafe { GetCursorPos(&raw mut point)? };
+        Ok(Some((point.x, point.y)))
     }
 }
 

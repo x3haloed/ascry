@@ -178,6 +178,39 @@ fn main() {
             }
             return;
         }
+        Some(command) if command == std::ffi::OsStr::new("input-probe") => {
+            let Some(identity_path) = arguments.next() else {
+                exit_with_usage("input-probe requires IDENTITY_PATH EXPECTED_HOST_KEY ADDRESS X Y");
+            };
+            let Some(expected_host) = arguments.next().and_then(|value| value.into_string().ok())
+            else {
+                exit_with_usage("input-probe requires the expected host public key");
+            };
+            let Some(address) = arguments.next().and_then(|value| value.into_string().ok()) else {
+                exit_with_usage("input-probe requires a host address");
+            };
+            let Some(x) = arguments
+                .next()
+                .and_then(|value| value.to_str()?.parse().ok())
+            else {
+                exit_with_usage("input-probe requires X as an unsigned 16-bit integer");
+            };
+            let Some(y) = arguments
+                .next()
+                .and_then(|value| value.to_str()?.parse().ok())
+            else {
+                exit_with_usage("input-probe requires Y as an unsigned 16-bit integer");
+            };
+            let result = identity::load(Path::new(&identity_path)).and_then(|identity| {
+                let expected_host = identity::parse_public(&expected_host)?;
+                stream::probe_pointer(&address, &identity, &expected_host, x, y)
+            });
+            if let Err(error) = result {
+                eprintln!("input probe failed: {error}");
+                std::process::exit(1);
+            }
+            return;
+        }
         Some(command) if command == std::ffi::OsStr::new("identity") => {
             let operation = arguments.next();
             let Some(path) = arguments.next() else {

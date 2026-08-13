@@ -137,8 +137,14 @@ not characterize full-screen motion or the future GPU capture/video path.
 Launching capture from OpenSSH correctly failed with access denied because
 that process was outside the interactive desktop. The installed Task Scheduler
 host ran in session 2 as the logged-in owner and captured successfully, which
-validates the intended Windows session boundary. Live Windows input injection
-and Windows-as-viewer behavior remain separate acceptance gates.
+validates the intended Windows session boundary.
+
+An authenticated headless input probe then requested normalized center and
+three-quarter pointer positions. The interactive host queried Windows after
+`SendInput` and recorded physical-console positions `(640,360)` and `(959,539)`
+on its 1280×720 desktop. This independently proves live Windows host-side
+pointer injection through the same authenticated session boundary. Keyboard,
+buttons, scrolling, and elevated-window behavior remain broader acceptance work.
 
 The first forced-termination probe showed that `RestartOnFailure` alone did
 not relaunch a killed task, and a repeating logon trigger registered mid-session

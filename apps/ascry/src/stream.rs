@@ -51,6 +51,7 @@ pub fn serve(
             identity,
             authorized_clients,
             display,
+            &mut log_file,
         ) {
             Ok(()) => host_log(&mut log_file, &format!("viewer {peer} disconnected")),
             Err(error) => host_log(
@@ -79,6 +80,7 @@ fn serve_client(
     identity: &StaticIdentity,
     authorized_clients: &[AuthorizedPeer<'_>],
     display: Option<&str>,
+    log_file: &mut Option<std::fs::File>,
 ) -> Result<(), Box<dyn Error>> {
     client.set_nodelay(true)?;
     let mut channel = SecureChannel::accept(client, identity)?;
@@ -91,8 +93,12 @@ fn serve_client(
         .iter()
         .find(|client| client.key == channel.remote_static_key())
         .map_or("unknown", |client| client.name);
-    println!("authorized viewer '{authorized_name}' connected from {peer}");
+    host_log(
+        log_file,
+        &format!("authorized viewer '{authorized_name}' connected from {peer}"),
+    );
     let mut input = ascry_input::open_physical_console(display)?;
+    let mut pointer_observation_attempted = false;
 
     let host_frame_interval = Duration::from_secs_f64(1.0 / f64::from(target_fps));
     let mut sequence = 0_u64;
@@ -102,7 +108,19 @@ fn serve_client(
         let request = channel.receive()?;
         let frame_request = match message_type(&request)? {
             MessageType::Input => {
-                input.apply(read_input_event(request.as_slice())?)?;
+                let event = read_input_event(request.as_slice())?;
+                input.apply(event)?;
+                if !pointer_observation_attempted && matches!(event, InputEvent::PointerMove { .. })
+                {
+                    pointer_observation_attempted = true;
+                    std::thread::sleep(Duration::from_millis(20));
+                    if let Some((x, y)) = input.pointer_position()? {
+                        host_log(
+                            log_file,
+                            &format!("remote pointer observed at physical-console x={x} y={y}"),
+                        );
+                    }
+                }
                 continue;
             }
             MessageType::FrameRequest => read_frame_request(request.as_slice())?,
@@ -142,6 +160,32 @@ fn serve_client(
         channel.send(&response)?;
         sequence = sequence.wrapping_add(1);
     }
+}
+
+/// Sends a known pointer position through an authenticated session without a UI.
+///
+/// This is an interoperability diagnostic for proving that the host's interactive
+/// input backend can affect its physical console.
+pub fn probe_pointer(
+    address: &str,
+    identity: &StaticIdentity,
+    expected_host: &[u8; 32],
+    x: u16,
+    y: u16,
+) -> Result<(), Box<dyn Error>> {
+    let stream = TcpStream::connect(address)?;
+    stream.set_nodelay(true)?;
+    let mut channel = SecureChannel::connect(stream, identity)?;
+    channel.require_remote(expected_host)?;
+
+    let mut message = Vec::new();
+    write_input_event(InputEvent::PointerMove { x, y }, &mut message)?;
+    channel.send(&message)?;
+    message.clear();
+    write_input_event(InputEvent::ReleaseAll, &mut message)?;
+    channel.send(&message)?;
+    println!("authenticated pointer probe sent x={x} y={y} to {address}");
+    Ok(())
 }
 
 fn micros(duration: Duration) -> u32 {

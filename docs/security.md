@@ -78,6 +78,12 @@ equal or lower integrity level. Elevating the unattended host merely to bypass
 that boundary is not an acceptable default; elevated-management behavior must
 be designed and authorized explicitly.
 
+Live verification used an explicitly authorized macOS identity and the installed
+interactive Windows host. After authenticated normalized pointer requests, the
+host's own `GetCursorPos` observation recorded `(640,360)` for center and
+`(959,539)` for three quarters on a 1280×720 console. The diagnostic records
+only the first pointer observation per session, avoiding per-event durable logs.
+
 The Windows unattended installer follows that rule: it generates an
 interactive-token, least-privilege logon task for the current owner. The task
 contains neither a password nor a SYSTEM identity. Consequently, it begins

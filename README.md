@@ -113,10 +113,11 @@ sustained slow changed frames and recovers gradually after responsive delivery.
 The Linux viewer was exercised in the real Debian X11 graphical session on
 2026-08-13. Linux and macOS host/client roles are live-verified. A native
 Windows host was built with MSVC, installed as an interactive-logon task, and
-served its physical console to an authenticated macOS viewer. Live Windows
-host-side input remains an explicit acceptance gate. In the reverse direction,
-the Windows viewer authenticated to the Linux host and a touch drag moved the
-Linux physical-console pointer, verifying Windows client viewing and input.
+served its physical console to an authenticated macOS viewer. Authenticated
+pointer probes also moved the Windows physical-console pointer to independently
+observed coordinates. In the reverse direction, the Windows viewer authenticated
+to the Linux host and a touch drag moved the Linux physical-console pointer,
+verifying Windows client viewing and input.
 The macOS compatibility host requires Screen Recording and Accessibility
 permission for capture and input respectively.
 
