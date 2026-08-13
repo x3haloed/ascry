@@ -139,10 +139,10 @@ mod windows_display {
     impl Lease {
         pub fn acquire() -> Result<Self, String> {
             let previous = unsafe { SetThreadExecutionState(ES_CONTINUOUS | ES_DISPLAY_REQUIRED) };
-            if previous == 0 {
+            if previous.0 == 0 {
                 Err(format!(
                     "could not request an active Windows display: {}",
-                    windows::core::Error::from_win32()
+                    windows::core::Error::from_thread()
                 ))
             } else {
                 Ok(Self)
