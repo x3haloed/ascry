@@ -306,6 +306,21 @@ families and rejects any selection outside its offer. H.264 viewers keep at most
 two frame requests outstanding to overlap decode with host production, while
 Adaptive QOI retains one-request backpressure for constrained links.
 
+After negotiation, the host separates the authenticated session's ordered
+Noise send and receive directions. Its receive loop can therefore apply input
+while a bounded worker paces, captures, and encodes video; no second listener,
+control credential, or unauthenticated input path is introduced. To verify this
+boundary against a physical console, queue two video requests and then send one
+known pointer position with:
+
+```sh
+ascry input-video-probe CLIENT_KEY HOST_PUBLIC_KEY HOST:4949 32768 32768
+```
+
+The host's first pointer observation records `video_requests_in_flight`; a
+positive value proves input reached the physical console before the queued
+video work completed. This diagnostic moves the real pointer.
+
 Windows GPU diagnostics must execute in the logged-in graphical session, not
 through an SSH service session. Temporarily add
 `startup_capture_conversion_frames = 120` to `host.conf` and restart the

@@ -104,6 +104,25 @@ console. This establishes the next high-end boundary precisely: concurrent
 media/control flow is needed to approach 60 fps without buying throughput with
 queued input latency.
 
+### Concurrent authenticated control and media
+
+The host now receives and validates session messages independently from its
+bounded video worker. On the AC-powered Windows host, an authenticated probe
+queued both allowed H.264 requests and then sent a pointer event. The host
+selected its GPU backend at Unix millisecond `1786660154761` and observed the
+physical-console pointer at `(960,540)` at `1786660154783` while reporting
+`video_requests_in_flight=2`. The complete two-response probe took 394.95 ms
+because a fresh hardware encoder session must prime SPS/PPS/IDR output; input
+was no longer serialized behind that work.
+
+A following 240-frame H.264 run delivered 42.35 fps. Capture measured
+0.02/0.09 ms, hardware encode 5.68/6.91 ms, socket wait 12.49/37.57 ms, and
+portable decode 7.08/8.54 ms p50/p95 at 28.23 Mbit/s. This is higher than the
+35.15 fps latency-conscious serialized-host benchmark while preserving its
+two-request ceiling. After restoring the normal 30 fps Adaptive QOI
+configuration, a 120-frame confirmation delivered 26.36 fps with
+34.49/49.57 ms request-to-receive and 0.31 Mbit/s on the mostly static console.
+
 ## 2026-08-13: deterministic full-motion compatibility-codec baseline
 
 `benchmark-media` generates a deterministic frame whose entire 24-bit RGB

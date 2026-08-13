@@ -4,6 +4,12 @@ use std::io::Write as _;
 use std::net::TcpListener;
 #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
 use std::net::TcpStream;
+use std::sync::mpsc::{self, TrySendError};
+use std::sync::{
+    Arc,
+    atomic::{AtomicUsize, Ordering},
+};
+use std::thread;
 use std::time::{Duration, Instant};
 use std::{fs::OpenOptions, path::Path};
 
@@ -22,7 +28,7 @@ use ascry_protocol::{
     FrameRequest, InputEvent, PointerButton, write_disconnect, write_frame_request,
     write_input_event,
 };
-use ascry_session::{SecureChannel, StaticIdentity};
+use ascry_session::{SecureChannel, SecureSender, StaticIdentity};
 
 #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
 const SESSION_IO_TIMEOUT: Duration = Duration::from_secs(15);
@@ -44,6 +50,13 @@ struct HostFrame {
     update: ascry_media::EncodedUpdate,
     capture_elapsed: Duration,
     encode_elapsed: Duration,
+}
+
+const fn frame_request_depth(mode: MediaMode) -> usize {
+    match mode {
+        MediaMode::H264 => 2,
+        MediaMode::AdaptiveQoi | MediaMode::Hevc | MediaMode::Av1 => 1,
+    }
 }
 
 trait HostVideoSource {
@@ -193,12 +206,16 @@ fn host_log(file: &mut Option<std::fs::File>, message: &str) {
     if let Some(file) = file {
         let timestamp = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |duration| duration.as_secs());
+            .map_or(0, |duration| duration.as_millis());
         let _ = writeln!(file, "{timestamp} {message}");
         let _ = file.flush();
     }
 }
 
+#[allow(
+    clippy::too_many_lines,
+    reason = "session setup and its unconditional worker/input cleanup stay visibly paired"
+)]
 fn serve_client(
     client: std::net::TcpStream,
     peer: std::net::SocketAddr,
@@ -227,44 +244,134 @@ fn serve_client(
     );
     let media_selection = negotiate_host_media(&mut channel, media, log_file)?;
     let mut input = ascry_input::open_physical_console(display)?;
-    let mut video =
-        open_host_video_source(media_selection.mode, media_selection.maximum_fps, display)?;
-    host_log(
-        log_file,
-        &format!("video backend selected {}", video.backend_name()),
-    );
+    let (sender, mut receiver) = channel.split()?;
+    let (frame_requests, queued_requests) = mpsc::sync_channel(2);
+    let (video_ready, ready_result) = mpsc::channel();
+    let requests_in_flight = Arc::new(AtomicUsize::new(0));
+    let worker_requests_in_flight = Arc::clone(&requests_in_flight);
+    let display = display.map(str::to_owned);
+    let video_worker = thread::spawn(move || {
+        run_video_worker(
+            sender,
+            &queued_requests,
+            &video_ready,
+            media,
+            media_selection,
+            display.as_deref(),
+            &worker_requests_in_flight,
+        )
+    });
+    let backend = ready_result
+        .recv()
+        .map_err(|_| "video worker ended before initialization")?
+        .map_err(|error| format!("video initialization failed: {error}"))?;
+    host_log(log_file, &format!("video backend selected {backend}"));
     let mut pointer_observation_attempted = false;
     let mut observed_key_usage = None;
 
+    let session_result = (|| -> Result<(), Box<dyn Error>> {
+        loop {
+            let request = receiver.receive()?;
+            match message_type(&request)? {
+                MessageType::Input => {
+                    let event = read_input_event(request.as_slice())?;
+                    input.apply(event)?;
+                    observe_input(
+                        event,
+                        input.as_ref(),
+                        &mut pointer_observation_attempted,
+                        &mut observed_key_usage,
+                        requests_in_flight.load(Ordering::Acquire),
+                        log_file,
+                    )?;
+                }
+                MessageType::FrameRequest => {
+                    let request = read_frame_request(request.as_slice())?;
+                    if requests_in_flight.load(Ordering::Acquire)
+                        >= frame_request_depth(media_selection.mode)
+                    {
+                        break Err("viewer exceeded the negotiated frame-request window".into());
+                    }
+                    requests_in_flight.fetch_add(1, Ordering::Release);
+                    match frame_requests.try_send(request) {
+                        Ok(()) => {}
+                        Err(TrySendError::Full(_)) => {
+                            requests_in_flight.fetch_sub(1, Ordering::Release);
+                            break Err("video worker frame-request queue is full".into());
+                        }
+                        Err(TrySendError::Disconnected(_)) => {
+                            requests_in_flight.fetch_sub(1, Ordering::Release);
+                            break Err("video worker stopped accepting frame requests".into());
+                        }
+                    }
+                }
+                MessageType::Frame => {
+                    break Err("viewer sent a frame response to the host".into());
+                }
+                MessageType::Disconnect => {
+                    read_disconnect(&request)?;
+                    break Ok(());
+                }
+                MessageType::MediaOffer | MessageType::MediaSelection => {
+                    break Err("media negotiation was repeated after selection".into());
+                }
+            }
+        }
+    })();
+    drop(frame_requests);
+    let release_result = input.release_all();
+    let worker_result = video_worker
+        .join()
+        .map_err(|_| "video worker panicked")?
+        .map_err(|error| -> Box<dyn Error> { error.into() });
+    session_result?;
+    release_result?;
+    worker_result
+}
+
+fn run_video_worker(
+    mut sender: SecureSender<TcpStream>,
+    frame_requests: &mpsc::Receiver<FrameRequest>,
+    ready: &mpsc::Sender<Result<&'static str, String>>,
+    media: HostMedia,
+    selection: MediaSelection,
+    display: Option<&str>,
+    requests_in_flight: &AtomicUsize,
+) -> Result<(), String> {
+    let mut video = match open_host_video_source(selection.mode, selection.maximum_fps, display) {
+        Ok(video) => video,
+        Err(error) => {
+            let error = error.to_string();
+            let _ = ready.send(Err(error.clone()));
+            sender.shutdown();
+            return Err(error);
+        }
+    };
+    let _ = ready.send(Ok(video.backend_name()));
+    let result = produce_frames(
+        &mut sender,
+        frame_requests,
+        media,
+        video.as_mut(),
+        requests_in_flight,
+    );
+    if result.is_err() {
+        sender.shutdown();
+    }
+    result
+}
+
+fn produce_frames(
+    sender: &mut SecureSender<TcpStream>,
+    frame_requests: &mpsc::Receiver<FrameRequest>,
+    media: HostMedia,
+    video: &mut dyn HostVideoSource,
+    requests_in_flight: &AtomicUsize,
+) -> Result<(), String> {
     let host_frame_interval = Duration::from_secs_f64(1.0 / f64::from(media.target_fps));
     let mut sequence = 0_u64;
     let mut previous_frame_started: Option<Instant> = None;
-    loop {
-        let request = channel.receive()?;
-        let frame_request = match message_type(&request)? {
-            MessageType::Input => {
-                let event = read_input_event(request.as_slice())?;
-                input.apply(event)?;
-                observe_input(
-                    event,
-                    input.as_ref(),
-                    &mut pointer_observation_attempted,
-                    &mut observed_key_usage,
-                    log_file,
-                )?;
-                continue;
-            }
-            MessageType::FrameRequest => read_frame_request(request.as_slice())?,
-            MessageType::Frame => return Err("viewer sent a frame response to the host".into()),
-            MessageType::Disconnect => {
-                read_disconnect(&request)?;
-                input.release_all()?;
-                return Ok(());
-            }
-            MessageType::MediaOffer | MessageType::MediaSelection => {
-                return Err("media negotiation was repeated after selection".into());
-            }
-        };
+    for frame_request in frame_requests {
         let requested_interval = Duration::from_secs_f64(1.0 / f64::from(frame_request.target_fps));
         let frame_interval = host_frame_interval.max(requested_interval);
         if let Some(previous) = previous_frame_started {
@@ -274,7 +381,7 @@ fn serve_client(
         }
         let frame_started = Instant::now();
         previous_frame_started = Some(frame_started);
-        let frame = video.capture_encode()?;
+        let frame = video.capture_encode().map_err(|error| error.to_string())?;
         let frame_width = frame.width;
         let frame_height = frame.height;
         let update = frame.update;
@@ -284,15 +391,22 @@ fn serve_client(
             height: frame_height,
             capture_micros: micros(frame.capture_elapsed),
             encode_micros: micros(frame.encode_elapsed),
-            payload_length: u32::try_from(update.payload.len())?,
+            payload_length: u32::try_from(update.payload.len())
+                .map_err(|error| error.to_string())?,
             codec: update.codec,
         };
         let mut response = Vec::with_capacity(32 + update.payload.len());
-        header.write_to(&mut response)?;
-        response.write_all(&update.payload)?;
-        channel.send(&response)?;
+        header
+            .write_to(&mut response)
+            .map_err(|error| error.to_string())?;
+        response
+            .write_all(&update.payload)
+            .map_err(|error| error.to_string())?;
+        sender.send(&response).map_err(|error| error.to_string())?;
+        requests_in_flight.fetch_sub(1, Ordering::Release);
         sequence = sequence.wrapping_add(1);
     }
+    Ok(())
 }
 
 fn negotiate_host_media(
@@ -333,6 +447,7 @@ fn observe_input(
     input: &dyn ascry_input::InputInjector,
     pointer_attempted: &mut bool,
     observed_key_usage: &mut Option<u16>,
+    video_requests_in_flight: usize,
     log_file: &mut Option<std::fs::File>,
 ) -> Result<(), Box<dyn Error>> {
     if !*pointer_attempted && matches!(event, InputEvent::PointerMove { .. }) {
@@ -341,7 +456,9 @@ fn observe_input(
         if let Some((x, y)) = input.pointer_position()? {
             host_log(
                 log_file,
-                &format!("remote pointer observed at physical-console x={x} y={y}"),
+                &format!(
+                    "remote pointer observed at physical-console x={x} y={y} video_requests_in_flight={video_requests_in_flight}"
+                ),
             );
         }
     }
@@ -397,6 +514,61 @@ pub fn probe_pointer(
     channel.send(&message)?;
     send_disconnect(&mut channel)?;
     println!("authenticated pointer probe sent x={x} y={y} to {address}");
+    Ok(())
+}
+
+/// Queues the maximum H.264 video window before sending pointer input.
+///
+/// The host records how many frame requests remain in flight when it observes
+/// the physical-console pointer. This is a live interoperability diagnostic for
+/// the concurrent control/media boundary.
+pub fn probe_pointer_during_video(
+    address: &str,
+    identity: &StaticIdentity,
+    expected_host: &[u8; 32],
+    x: u16,
+    y: u16,
+) -> Result<(), Box<dyn Error>> {
+    let stream = crate::network::connect(address)?;
+    stream.set_nodelay(true)?;
+    let mut channel = SecureChannel::connect(stream, identity)?;
+    channel.require_remote(expected_host)?;
+    let selection = negotiate_media(&mut channel, 60)?;
+
+    let started = Instant::now();
+    let mut message = Vec::new();
+    for _ in 0..2 {
+        write_frame_request(
+            FrameRequest {
+                target_fps: selection.maximum_fps,
+            },
+            &mut message,
+        )?;
+        channel.send(&message)?;
+        message.clear();
+    }
+    write_input_event(InputEvent::PointerMove { x, y }, &mut message)?;
+    channel.send(&message)?;
+
+    for _ in 0..2 {
+        let response = channel.receive()?;
+        if message_type(&response)? != MessageType::Frame {
+            return Err("host returned a non-frame response during video probe".into());
+        }
+        let mut response = response.as_slice();
+        let header = FrameHeader::read_from(&mut response)?;
+        if response.len() != usize::try_from(header.payload_length)? {
+            return Err("video probe frame does not match its declared payload length".into());
+        }
+    }
+    message.clear();
+    write_input_event(InputEvent::ReleaseAll, &mut message)?;
+    channel.send(&message)?;
+    send_disconnect(&mut channel)?;
+    println!(
+        "authenticated pointer/video probe completed x={x} y={y} frames=2 elapsed_ms={:.2}",
+        started.elapsed().as_secs_f64() * 1_000.0
+    );
     Ok(())
 }
 
@@ -465,11 +637,7 @@ pub fn benchmark(
     let mut encode = Vec::with_capacity(usize::from(frame_count));
     let mut payload_megabits = 0.0;
     let started = Instant::now();
-    let request_depth = if selection.mode == MediaMode::H264 {
-        2_u16
-    } else {
-        1_u16
-    };
+    let request_depth = u16::try_from(frame_request_depth(selection.mode))?;
     let mut outstanding = std::collections::VecDeque::with_capacity(usize::from(request_depth));
     let mut requests_sent = 0_u16;
     while requests_sent < frame_count.min(request_depth) {
@@ -713,11 +881,7 @@ fn view_attempt(
     let mut previous_pointer = None;
     let mut was_active = false;
     let mut decoder = media_decoder(selection.mode)?;
-    let request_depth = if selection.mode == MediaMode::H264 {
-        2
-    } else {
-        1
-    };
+    let request_depth = frame_request_depth(selection.mode);
     let mut outstanding = VecDeque::with_capacity(request_depth);
     let mut adaptation_warmup = request_depth;
     while outstanding.len() < request_depth {

@@ -130,8 +130,17 @@ service latency and ignores the initial window fill; otherwise intentional
 queueing and H.264 keyframe priming look like a congested link. Measurements show
 the window removes a real stop-and-wait ceiling, but also show that deeper queues
 would trade input latency for headline frame rate.
-Reaching 60 fps without that trade requires concurrent media and control flow,
-not unbounded frame requests.
+
+The authenticated Noise transport now becomes a sole ordered sender and sole
+ordered receiver after media negotiation. Each direction retains its own
+monotonic nonce and cloned TCP handle around one shared stateless transport key
+set. The receive loop validates and applies input while a bounded worker owns
+capture and encode; the worker remains the only application-message sender.
+This makes media production and control consumption concurrent without a
+second port or security authority. A live Windows diagnostic observed the real
+pointer while two H.264 requests were still in flight. The next throughput
+boundary is client decode/presentation and response transmission, not host
+control dispatch.
 
 ### Session recovery
 

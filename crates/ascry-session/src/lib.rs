@@ -3,8 +3,10 @@
 use std::error::Error;
 use std::fmt;
 use std::io::{self, Read, Write};
+use std::net::{Shutdown, TcpStream};
+use std::sync::Arc;
 
-use snow::{Builder, TransportState, params::NoiseParams};
+use snow::{Builder, StatelessTransportState, params::NoiseParams};
 use subtle::{Choice, ConstantTimeEq as _};
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
@@ -115,8 +117,26 @@ pub fn generate_identity() -> Result<StaticIdentity, SessionError> {
 /// An encrypted, mutually identified channel.
 pub struct SecureChannel<S> {
     stream: S,
-    transport: TransportState,
+    transport: Arc<StatelessTransportState>,
+    send_nonce: u64,
+    receive_nonce: u64,
     remote_static: [u8; 32],
+}
+
+/// Sending half of an authenticated session. Exactly one task owns the
+/// monotonically increasing Noise nonce for this direction.
+pub struct SecureSender<S> {
+    stream: S,
+    transport: Arc<StatelessTransportState>,
+    nonce: u64,
+}
+
+/// Receiving half of an authenticated session. It can block independently of
+/// the sender while preserving the peer's ordered Noise nonce sequence.
+pub struct SecureReceiver<S> {
+    stream: S,
+    transport: Arc<StatelessTransportState>,
+    nonce: u64,
 }
 
 impl<S: Read + Write> SecureChannel<S> {
@@ -211,20 +231,12 @@ impl<S: Read + Write> SecureChannel<S> {
     ///
     /// Returns an error for oversized messages, encryption failure, or I/O.
     pub fn send(&mut self, message: &[u8]) -> Result<(), SessionError> {
-        if message.len() > MAX_MESSAGE_LENGTH {
-            return Err(SessionError::MessageTooLarge(message.len()));
-        }
-        let mut header = [0_u8; 8];
-        header[..4].copy_from_slice(&MESSAGE_MAGIC);
-        let message_length = u32::try_from(message.len())
-            .map_err(|_| SessionError::MessageTooLarge(message.len()))?;
-        header[4..].copy_from_slice(&message_length.to_be_bytes());
-        self.write_encrypted_record(&header)?;
-        for chunk in message.chunks(TRANSPORT_CHUNK_LENGTH) {
-            self.write_encrypted_record(chunk)?;
-        }
-        self.stream.flush()?;
-        Ok(())
+        send_message(
+            &mut self.stream,
+            &self.transport,
+            &mut self.send_nonce,
+            message,
+        )
     }
 
     /// Receives one complete application message.
@@ -234,47 +246,152 @@ impl<S: Read + Write> SecureChannel<S> {
     /// Returns an error for malformed or oversized records, decryption
     /// failure, or I/O.
     pub fn receive(&mut self) -> Result<Vec<u8>, SessionError> {
-        let header = self.read_encrypted_record()?;
-        if header.len() != 8 || header[..4] != MESSAGE_MAGIC {
+        receive_message(&mut self.stream, &self.transport, &mut self.receive_nonce)
+    }
+}
+
+impl SecureChannel<TcpStream> {
+    /// Separates the two ordered Noise directions so a blocked receiver cannot
+    /// prevent the sole sender from making progress.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operating system cannot duplicate the socket.
+    pub fn split(
+        self,
+    ) -> Result<(SecureSender<TcpStream>, SecureReceiver<TcpStream>), SessionError> {
+        let receive_stream = self.stream.try_clone()?;
+        Ok((
+            SecureSender {
+                stream: self.stream,
+                transport: Arc::clone(&self.transport),
+                nonce: self.send_nonce,
+            },
+            SecureReceiver {
+                stream: receive_stream,
+                transport: self.transport,
+                nonce: self.receive_nonce,
+            },
+        ))
+    }
+}
+
+impl<S: Write> SecureSender<S> {
+    /// Sends one complete application message on this session direction.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for oversized messages, nonce exhaustion, encryption,
+    /// or I/O failure.
+    pub fn send(&mut self, message: &[u8]) -> Result<(), SessionError> {
+        send_message(&mut self.stream, &self.transport, &mut self.nonce, message)
+    }
+}
+
+impl SecureSender<TcpStream> {
+    /// Forces both socket directions closed so a peer blocked in receive wakes
+    /// when the producer can no longer continue.
+    pub fn shutdown(&self) {
+        let _ = self.stream.shutdown(Shutdown::Both);
+    }
+}
+
+impl<S: Read> SecureReceiver<S> {
+    /// Receives one complete application message on this session direction.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for malformed or oversized records, nonce exhaustion,
+    /// decryption, or I/O failure.
+    pub fn receive(&mut self) -> Result<Vec<u8>, SessionError> {
+        receive_message(&mut self.stream, &self.transport, &mut self.nonce)
+    }
+}
+
+fn send_message(
+    stream: &mut impl Write,
+    transport: &StatelessTransportState,
+    nonce: &mut u64,
+    message: &[u8],
+) -> Result<(), SessionError> {
+    if message.len() > MAX_MESSAGE_LENGTH {
+        return Err(SessionError::MessageTooLarge(message.len()));
+    }
+    let mut header = [0_u8; 8];
+    header[..4].copy_from_slice(&MESSAGE_MAGIC);
+    let message_length =
+        u32::try_from(message.len()).map_err(|_| SessionError::MessageTooLarge(message.len()))?;
+    header[4..].copy_from_slice(&message_length.to_be_bytes());
+    write_encrypted_record(stream, transport, nonce, &header)?;
+    for chunk in message.chunks(TRANSPORT_CHUNK_LENGTH) {
+        write_encrypted_record(stream, transport, nonce, chunk)?;
+    }
+    stream.flush()?;
+    Ok(())
+}
+
+fn receive_message(
+    stream: &mut impl Read,
+    transport: &StatelessTransportState,
+    nonce: &mut u64,
+) -> Result<Vec<u8>, SessionError> {
+    let header = read_encrypted_record(stream, transport, nonce)?;
+    if header.len() != 8 || header[..4] != MESSAGE_MAGIC {
+        return Err(SessionError::InvalidRecord(
+            "invalid session message header",
+        ));
+    }
+    let length = usize::try_from(u32::from_be_bytes([
+        header[4], header[5], header[6], header[7],
+    ]))
+    .map_err(|_| SessionError::InvalidRecord("unsupported message length"))?;
+    if length > MAX_MESSAGE_LENGTH {
+        return Err(SessionError::MessageTooLarge(length));
+    }
+    let mut message = Vec::with_capacity(length);
+    while message.len() < length {
+        let chunk = read_encrypted_record(stream, transport, nonce)?;
+        let remaining = length - message.len();
+        if chunk.len() > remaining {
             return Err(SessionError::InvalidRecord(
-                "invalid session message header",
+                "encrypted record exceeds declared message length",
             ));
         }
-        let length = usize::try_from(u32::from_be_bytes([
-            header[4], header[5], header[6], header[7],
-        ]))
-        .map_err(|_| SessionError::InvalidRecord("unsupported message length"))?;
-        if length > MAX_MESSAGE_LENGTH {
-            return Err(SessionError::MessageTooLarge(length));
-        }
-        let mut message = Vec::with_capacity(length);
-        while message.len() < length {
-            let chunk = self.read_encrypted_record()?;
-            let remaining = length - message.len();
-            if chunk.len() > remaining {
-                return Err(SessionError::InvalidRecord(
-                    "encrypted record exceeds declared message length",
-                ));
-            }
-            message.extend_from_slice(&chunk);
-        }
-        Ok(message)
+        message.extend_from_slice(&chunk);
     }
+    Ok(message)
+}
 
-    fn write_encrypted_record(&mut self, plaintext: &[u8]) -> Result<(), SessionError> {
-        let mut ciphertext = vec![0_u8; plaintext.len() + 16];
-        let length = self.transport.write_message(plaintext, &mut ciphertext)?;
-        write_wire_record(&mut self.stream, &ciphertext[..length])?;
-        Ok(())
-    }
+fn write_encrypted_record(
+    stream: &mut impl Write,
+    transport: &StatelessTransportState,
+    nonce: &mut u64,
+    plaintext: &[u8],
+) -> Result<(), SessionError> {
+    let mut ciphertext = vec![0_u8; plaintext.len() + 16];
+    let length = transport.write_message(*nonce, plaintext, &mut ciphertext)?;
+    advance_nonce(nonce)?;
+    write_wire_record(stream, &ciphertext[..length])
+}
 
-    fn read_encrypted_record(&mut self) -> Result<Vec<u8>, SessionError> {
-        let ciphertext = read_wire_record(&mut self.stream)?;
-        let mut plaintext = vec![0_u8; ciphertext.len()];
-        let length = self.transport.read_message(&ciphertext, &mut plaintext)?;
-        plaintext.truncate(length);
-        Ok(plaintext)
-    }
+fn read_encrypted_record(
+    stream: &mut impl Read,
+    transport: &StatelessTransportState,
+    nonce: &mut u64,
+) -> Result<Vec<u8>, SessionError> {
+    let ciphertext = read_wire_record(stream)?;
+    let mut plaintext = vec![0_u8; ciphertext.len()];
+    let length = transport.read_message(*nonce, &ciphertext, &mut plaintext)?;
+    advance_nonce(nonce)?;
+    plaintext.truncate(length);
+    Ok(plaintext)
+}
+
+fn advance_nonce(nonce: &mut u64) -> Result<(), SessionError> {
+    *nonce = nonce
+        .checked_add(1)
+        .ok_or(SessionError::InvalidRecord("Noise nonce exhausted"))?;
+    Ok(())
 }
 
 fn establish<S: Read + Write>(
@@ -317,10 +434,12 @@ fn establish_with_builder<S: Read + Write>(
     let remote_static = key_array(handshake.get_remote_static().ok_or(
         SessionError::InvalidIdentity("peer did not provide a static key"),
     )?)?;
-    let transport = handshake.into_transport_mode()?;
+    let transport = Arc::new(handshake.into_stateless_transport_mode()?);
     Ok(SecureChannel {
         stream,
         transport,
+        send_nonce: 0,
+        receive_nonce: 0,
         remote_static,
     })
 }
@@ -405,6 +524,38 @@ mod tests {
         channel.require_remote(&expected_server).unwrap();
         channel.send(&expected_payload).unwrap();
         assert_eq!(channel.receive().unwrap(), b"accepted");
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn split_directions_progress_independently() {
+        let server_identity = generate_identity().unwrap();
+        let client_identity = generate_identity().unwrap();
+        let expected_server = *server_identity.public_key();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let pushed = vec![0xa5; 200_000];
+        let expected_push = pushed.clone();
+
+        let server = thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let mut channel = SecureChannel::accept(stream, &server_identity).unwrap();
+            assert_eq!(channel.receive().unwrap(), b"before split");
+            channel.send(b"split ready").unwrap();
+            let (mut sender, mut receiver) = channel.split().unwrap();
+            let waiting = thread::spawn(move || receiver.receive().unwrap());
+            sender.send(&pushed).unwrap();
+            assert_eq!(waiting.join().unwrap(), b"control while receiving");
+        });
+
+        let stream = TcpStream::connect(address).unwrap();
+        let mut channel = SecureChannel::connect(stream, &client_identity).unwrap();
+        channel.require_remote(&expected_server).unwrap();
+        channel.send(b"before split").unwrap();
+        assert_eq!(channel.receive().unwrap(), b"split ready");
+        let (mut sender, mut receiver) = channel.split().unwrap();
+        assert_eq!(receiver.receive().unwrap(), expected_push);
+        sender.send(b"control while receiving").unwrap();
         server.join().unwrap();
     }
 

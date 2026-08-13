@@ -16,6 +16,9 @@ not a claim that Ascry has received an independent security audit.
 - Application messages are encrypted and authenticated in bounded records.
 - Input is accepted only inside the same mutually authenticated session as
   video; there is no separate unauthenticated control port.
+- After negotiation, send and receive may execute independently, but each
+  direction has exactly one owner of its monotonically increasing Noise nonce.
+  The host's video worker cannot create or bypass an input authority.
 - Decrypted application messages are limited to 64 MiB before allocation.
 - Unix private-key files are created with mode `0600`, and in-memory identity
   values are zeroized when dropped.
@@ -76,6 +79,13 @@ Routine reconnect performs a complete new Noise handshake and host-key check
 on every attempt. It never treats a previous authenticated session as authority
 for a replacement transport. Session I/O has a 15-second liveness deadline and
 profile recovery is bounded to at most one hour; the default is 60 seconds.
+
+The split transport is regression-tested after pre-split application traffic
+and with a 200 KB server send progressing while the server's receive half is
+blocked. A live authenticated macOS-to-Windows diagnostic queued two H.264
+requests and then injected a normalized center pointer event. The interactive
+host observed `(960,540)` with `video_requests_in_flight=2`, proving concurrent
+control consumption without changing the authorization boundary.
 
 An invitation is a short-lived bearer credential. Anyone who obtains it before
 the owner uses it can consume the single attempt and enroll their own key, so it
