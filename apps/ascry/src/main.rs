@@ -576,6 +576,7 @@ fn benchmark_codec(
     let mut encoded_megabits = 0.0;
     let mut encode_times = Vec::with_capacity(usize::from(frame_count));
     let mut decode_times = Vec::with_capacity(usize::from(frame_count));
+    let mut decoded_frames = 0_u16;
     let benchmark_started = Instant::now();
     for frame_index in 0..frame_count {
         let mut rgb = Vec::with_capacity(pixel_count * 3);
@@ -592,7 +593,10 @@ fn benchmark_codec(
         encode_times.push(encode_started.elapsed());
         encoded_megabits += f64::from(u32::try_from(update.payload.len())?) * 8.0 / 1_000_000.0;
         let decode_started = Instant::now();
-        let _ = decoder.decode(update.codec, width, height, &update.payload)?;
+        let presented = decoder.decode(update.codec, width, height, &update.payload)?;
+        if !matches!(presented, ascry_media::DecodedUpdate::Unchanged) {
+            decoded_frames = decoded_frames.saturating_add(1);
+        }
         decode_times.push(decode_started.elapsed());
     }
     let elapsed = benchmark_started.elapsed();
@@ -610,6 +614,14 @@ fn benchmark_codec(
     println!("dimensions: {width}x{height}");
     println!("frames: {frame_count}");
     println!("benchmark_fps: {:.2}", frames / elapsed.as_secs_f64());
+    println!(
+        "decoded_update_fps: {:.2}",
+        f64::from(decoded_frames) / elapsed.as_secs_f64()
+    );
+    println!(
+        "skipped_frames: {}",
+        frame_count.saturating_sub(decoded_frames)
+    );
     println!("encode_ms_p50: {:.2}", percentile(&encode_times, 50));
     println!("encode_ms_p95: {:.2}", percentile(&encode_times, 95));
     println!("decode_ms_p50: {:.2}", percentile(&decode_times, 50));

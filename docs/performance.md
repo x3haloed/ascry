@@ -93,9 +93,12 @@ updates, preserving receiver-paced request/response semantics while allowing
 rate control to shed work.
 
 The deterministic 1920×1080, 120-frame motion workload at a 20 Mbit/s target
-measured 46.09 overall frames/s on the Apple M1 development machine. Encode was
-21.42 ms median / 23.18 ms p95, decode was 7.63 / 9.97 ms, and projected 60 fps
-wire rate was 25.04 Mbit/s. The same QOI workload projected 1492.56 Mbit/s.
+measured 46.08 protocol responses/s on the Apple M1 development machine, but
+only 23.81 decoded motion updates/s because rate control skipped 58 of 120
+frames. Encode was 21.43 ms median / 23.05 ms p95, decode was 8.08 / 9.98 ms,
+and projected 60-request/s wire rate was 25.04 Mbit/s. The same QOI workload
+projected 1492.56 Mbit/s. Benchmarks report response and decoded-update rates
+separately so codec skips cannot be mistaken for presented motion performance.
 
 This is the first evidence that Ascry's negotiated stream can approach a
 practical game-streaming bitrate, and it independently validates H.264 framing,
