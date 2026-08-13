@@ -55,7 +55,7 @@ Using disposable identities on the real Debian host and macOS client:
 - Static-stream behavior remained approximately 28–30 polls/s, 0.01 Mbit/s,
   and 28–40 ms request-to-render after encryption was introduced.
 
-## Known gaps before alpha
+## Security hardening beyond the personal-access alpha
 
 - Private-key storage does not yet use macOS Keychain, Windows credential
   protection, or a Linux secret service.

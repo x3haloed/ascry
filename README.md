@@ -23,6 +23,8 @@ cargo run --bin ascry
 The executable currently probes the baseline capabilities of the build target.
 Native CI also publishes commit-addressed optimized binaries for Ubuntu,
 macOS, and Windows; see [docs/builds.md](docs/builds.md).
+The requirement-by-requirement personal-access alpha audit is maintained in
+[docs/alpha-readiness.md](docs/alpha-readiness.md).
 
 On an X11 Linux host, capture one frame from the physical console with:
 
