@@ -32,3 +32,20 @@ prerequisite from Microsoft's signed bootstrapper when run as administrator.
 The repository pins the Rust channel in `rust-toolchain.toml` and dependency
 resolution in `Cargo.lock`. Platform signing, notarization, installer creation,
 and long-term release retention remain alpha distribution work.
+
+## Per-user client installation
+
+`ascry install-client CLIENT_CONFIG LAUNCHER_NAME` copies the running optimized
+binary to the platform's stable per-user Ascry location and creates a launcher:
+
+- Linux: `~/.local/bin/ascry` and a desktop entry;
+- macOS: `~/Library/Application Support/Ascry/ascry` and a launcher under
+  `~/Applications`;
+- Windows: `%LOCALAPPDATA%\Ascry\ascry.exe` and a Desktop command launcher.
+
+The installer validates the profile before writing, quotes configuration paths
+for each platform's launcher grammar, and uses create-new semantics for the
+launcher. It reuses a byte-identical binary when host and client share the
+stable application path, but refuses to replace a different installed binary.
+This conservative behavior prevents an accidental downgrade or replacement;
+an explicit atomic upgrade workflow remains distribution work.

@@ -154,6 +154,19 @@ fn main() {
             }
             return;
         }
+        Some(command) if command == std::ffi::OsStr::new("install-client") => {
+            let Some(config_path) = arguments.next() else {
+                exit_with_usage("install-client requires CLIENT_CONFIG_PATH LAUNCHER_NAME");
+            };
+            let Some(name) = arguments.next().and_then(|value| value.into_string().ok()) else {
+                exit_with_usage("install-client requires a launcher name");
+            };
+            if let Err(error) = service::install_client(Path::new(&config_path), &name) {
+                eprintln!("client installation failed: {error}");
+                std::process::exit(1);
+            }
+            return;
+        }
         Some(command) if command == std::ffi::OsStr::new("serve-config") => {
             let Some(config_path) = arguments.next() else {
                 exit_with_usage("serve-config requires CONFIG_PATH");

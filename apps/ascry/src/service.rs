@@ -7,6 +7,79 @@ use std::path::Path;
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows", test))]
 use std::path::PathBuf;
 
+pub fn install_client(config_path: &Path, name: &str) -> Result<(), Box<dyn Error>> {
+    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+    {
+        let _ = (config_path, name);
+        return Err("client installation is not implemented on this platform".into());
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+    {
+        validate_launcher_name(name)?;
+        let config_path = config_path.canonicalize()?;
+        let _config = super::client_config::load(&config_path)?;
+        let source_binary = std::env::current_exe()?.canonicalize()?;
+
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        let home = PathBuf::from(std::env::var_os("HOME").ok_or("HOME is not available")?);
+
+        #[cfg(target_os = "linux")]
+        let (binary_path, launcher_path, launcher_contents) = {
+            let binary = home.join(".local/bin/ascry");
+            let launcher = home
+                .join(".local/share/applications")
+                .join(format!("ascry-{}.desktop", launcher_slug(name)));
+            let contents = render_desktop_launcher(&binary, &config_path, name)?;
+            (binary, launcher, contents)
+        };
+
+        #[cfg(target_os = "macos")]
+        let (binary_path, launcher_path, launcher_contents) = {
+            let binary = home.join("Library/Application Support/Ascry/ascry");
+            let launcher = home
+                .join("Applications")
+                .join(format!("Ascry {name}.command"));
+            let contents = render_command_launcher(&binary, &config_path)?;
+            (binary, launcher, contents)
+        };
+
+        #[cfg(target_os = "windows")]
+        let (binary_path, launcher_path, launcher_contents) = {
+            let local_app_data = PathBuf::from(
+                std::env::var_os("LOCALAPPDATA").ok_or("LOCALAPPDATA is not available")?,
+            );
+            let user_profile = PathBuf::from(
+                std::env::var_os("USERPROFILE").ok_or("USERPROFILE is not available")?,
+            );
+            let binary = local_app_data.join("Ascry").join("ascry.exe");
+            let launcher = user_profile
+                .join("Desktop")
+                .join(format!("Ascry {name}.cmd"));
+            let contents = render_cmd_launcher(&binary, &config_path)?;
+            (binary, launcher, contents)
+        };
+
+        if launcher_path.exists() {
+            return Err(format!(
+                "an Ascry client launcher already exists at {}; no files were overwritten",
+                launcher_path.display()
+            )
+            .into());
+        }
+        install_or_reuse_binary(&source_binary, &binary_path)?;
+        write_new_file(&launcher_path, launcher_contents.as_bytes())?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            fs::set_permissions(&launcher_path, fs::Permissions::from_mode(0o755))?;
+        }
+        println!("installed_binary: {}", binary_path.display());
+        println!("installed_launcher: {}", launcher_path.display());
+        Ok(())
+    }
+}
+
 pub fn install(config_path: &Path) -> Result<(), Box<dyn Error>> {
     #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
     {
@@ -101,6 +174,128 @@ pub fn install(config_path: &Path) -> Result<(), Box<dyn Error>> {
     }
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+fn install_or_reuse_binary(source: &Path, destination: &Path) -> Result<(), Box<dyn Error>> {
+    if destination.exists() {
+        if fs::read(source)? == fs::read(destination)? {
+            return Ok(());
+        }
+        return Err(format!(
+            "a different Ascry binary is already installed at {}; no file was overwritten",
+            destination.display()
+        )
+        .into());
+    }
+    if let Some(parent) = destination.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    fs::copy(source, destination)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        fs::set_permissions(destination, fs::Permissions::from_mode(0o755))?;
+    }
+    Ok(())
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+fn write_new_file(path: &Path, contents: &[u8]) -> Result<(), Box<dyn Error>> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    let mut file = options.open(path)?;
+    file.write_all(contents)?;
+    file.flush()?;
+    Ok(())
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows", test))]
+fn validate_launcher_name(name: &str) -> Result<(), Box<dyn Error>> {
+    if name.is_empty()
+        || name.len() > 64
+        || !name
+            .chars()
+            .all(|character| character.is_ascii_alphanumeric() || " -_".contains(character))
+    {
+        return Err("launcher name must be 1-64 ASCII letters, digits, spaces, '-' or '_'".into());
+    }
+    Ok(())
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn launcher_slug(name: &str) -> String {
+    name.chars()
+        .map(|character| {
+            if character.is_ascii_alphanumeric() {
+                character.to_ascii_lowercase()
+            } else {
+                '-'
+            }
+        })
+        .collect()
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn render_desktop_launcher(
+    binary: &Path,
+    config: &Path,
+    name: &str,
+) -> Result<String, Box<dyn Error>> {
+    validate_launcher_name(name)?;
+    Ok(format!(
+        "[Desktop Entry]\nType=Application\nName=Ascry {name}\nComment=Connect to {name} with Ascry\nExec={} connect {}\nTerminal=false\nCategories=Network;RemoteAccess;\n",
+        desktop_quote(path_text(binary)?)?,
+        desktop_quote(path_text(config)?)?,
+    ))
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn desktop_quote(value: &str) -> Result<String, Box<dyn Error>> {
+    if value.contains(['\n', '\r', '\0']) {
+        return Err("desktop launcher paths cannot contain control characters".into());
+    }
+    let escaped = value
+        .replace('\\', "\\\\")
+        .replace('`', "\\`")
+        .replace('$', "\\$")
+        .replace('"', "\\\"");
+    Ok(format!("\"{escaped}\""))
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn render_command_launcher(binary: &Path, config: &Path) -> Result<String, Box<dyn Error>> {
+    Ok(format!(
+        "#!/bin/sh\nexec {} connect {}\n",
+        shell_quote(path_text(binary)?)?,
+        shell_quote(path_text(config)?)?,
+    ))
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn shell_quote(value: &str) -> Result<String, Box<dyn Error>> {
+    if value.contains(['\n', '\r', '\0']) {
+        return Err("launcher paths cannot contain control characters".into());
+    }
+    Ok(format!("'{}'", value.replace('\'', "'\\''")))
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn render_cmd_launcher(binary: &Path, config: &Path) -> Result<String, Box<dyn Error>> {
+    let binary = windows_task_path(binary)?;
+    let config = windows_task_path(config)?;
+    if [binary, config]
+        .iter()
+        .any(|value| value.contains(['\n', '\r', '"', '%']))
+    {
+        return Err("Windows launcher paths cannot contain newlines, quotes, or '%'".into());
+    }
+    Ok(format!(
+        "@echo off\r\nstart \"\" \"{binary}\" connect \"{config}\"\r\n"
+    ))
+}
+
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows", test))]
 fn path_text(path: &Path) -> Result<&str, Box<dyn Error>> {
     path.to_str()
@@ -181,7 +376,49 @@ mod tests {
     #[cfg(target_os = "macos")]
     use std::process::{Command, Stdio};
 
-    use super::{render_launchd, render_systemd, render_task_scheduler};
+    use super::{
+        launcher_slug, render_cmd_launcher, render_command_launcher, render_desktop_launcher,
+        render_launchd, render_systemd, render_task_scheduler, validate_launcher_name,
+    };
+
+    #[test]
+    fn client_launchers_quote_profile_paths_without_shell_interpolation() {
+        let binary = Path::new("/Users/Owner Name/Applications/Ascry/ascry");
+        let config = Path::new("/Users/Owner Name/Ascry profiles/Home's PC/client.conf");
+
+        let command = render_command_launcher(binary, config).unwrap();
+        assert!(command.starts_with("#!/bin/sh\nexec "));
+        assert!(command.contains("Home'\\''s PC/client.conf'"));
+
+        let desktop = render_desktop_launcher(binary, config, "Home PC").unwrap();
+        assert!(desktop.contains("Name=Ascry Home PC"));
+        assert!(desktop.contains("Exec=\"/Users/Owner Name/Applications/Ascry/ascry\""));
+        assert!(desktop.contains("Terminal=false"));
+
+        let windows = render_cmd_launcher(
+            Path::new(r"C:\Users\Owner Name\AppData\Local\Ascry\ascry.exe"),
+            Path::new(r"C:\Users\Owner Name\Ascry profiles\Home PC\client.conf"),
+        )
+        .unwrap();
+        assert!(windows.starts_with("@echo off\r\nstart \"\" "));
+        assert!(windows.contains(" connect \"C:\\Users\\Owner Name"));
+    }
+
+    #[test]
+    fn launcher_names_and_dangerous_windows_paths_are_rejected() {
+        assert!(validate_launcher_name("Home PC_2").is_ok());
+        assert_eq!(launcher_slug("Home PC_2"), "home-pc-2");
+        assert!(validate_launcher_name("").is_err());
+        assert!(validate_launcher_name("../../other").is_err());
+        assert!(validate_launcher_name("Home\nPC").is_err());
+        assert!(
+            render_cmd_launcher(
+                Path::new(r"C:\Users\%USERNAME%\ascry.exe"),
+                Path::new(r"C:\Ascry\client.conf"),
+            )
+            .is_err()
+        );
+    }
 
     #[test]
     fn service_definitions_quote_paths_without_shells() {

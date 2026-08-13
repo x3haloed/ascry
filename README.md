@@ -116,6 +116,21 @@ cargo run --release --bin ascry -- \
   connect ~/.config/ascry/my-desktop/client.conf
 ```
 
+Install the optimized client binary to its stable per-user location and create
+a native launcher with:
+
+```sh
+cargo run --release --bin ascry -- \
+  install-client ~/.config/ascry/my-desktop/client.conf "My Desktop"
+```
+
+This creates a macOS `.command` launcher in `~/Applications`, a Linux desktop
+entry in `~/.local/share/applications`, or a Windows `.cmd` launcher on the
+current user's Desktop. The launcher name is deliberately restricted to simple
+ASCII letters, numbers, spaces, hyphens, and underscores. Installation never
+overwrites a launcher or a different binary; an identical binary already used
+by an Ascry host is safely reused.
+
 The profile pins the expected host identity, so changing DNS, VPN, or forwarded
 addresses cannot silently substitute another host. Profile and key creation
 refuse to overwrite existing files. On Unix they are created with owner-only
@@ -157,7 +172,12 @@ A persistent macOS client profile was also live-verified against the Windows
 host: `connect` authenticated using only the profile path and delivered roughly
 26–28 static-desktop polls/s at approximately 0.01 Mbit/s. This is the preferred
 routine connection path; the explicit `view` arguments remain useful for probes
-and automation.
+and automation. The installed macOS launcher was subsequently opened through
+the normal application-launch path and established the same named, authenticated
+Windows session from the stable installed binary. Windows client installation
+was independently exercised against an isolated per-user layout; its copied
+binary matched the native release hash and its Desktop launcher resolved the
+expected profile.
 
 ## Unattended host autostart
 
