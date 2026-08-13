@@ -12,11 +12,16 @@ use ascry_protocol::{
 use ascry_protocol::{InputEvent, PointerButton, write_frame_request, write_input_event};
 use ascry_session::{SecureChannel, StaticIdentity};
 
+pub struct AuthorizedPeer<'a> {
+    pub name: &'a str,
+    pub key: &'a [u8; 32],
+}
+
 pub fn serve(
     bind_address: &str,
     target_fps: u32,
     identity: &StaticIdentity,
-    authorized_client: &[u8; 32],
+    authorized_clients: &[AuthorizedPeer<'_>],
     display: Option<&str>,
 ) -> Result<(), Box<dyn Error>> {
     if target_fps == 0 {
@@ -31,7 +36,7 @@ pub fn serve(
             peer,
             target_fps,
             identity,
-            authorized_client,
+            authorized_clients,
             display,
         ) {
             Ok(()) => println!("viewer {peer} disconnected"),
@@ -45,13 +50,21 @@ fn serve_client(
     peer: std::net::SocketAddr,
     target_fps: u32,
     identity: &StaticIdentity,
-    authorized_client: &[u8; 32],
+    authorized_clients: &[AuthorizedPeer<'_>],
     display: Option<&str>,
 ) -> Result<(), Box<dyn Error>> {
     client.set_nodelay(true)?;
     let mut channel = SecureChannel::accept(client, identity)?;
-    channel.require_remote(authorized_client)?;
-    println!("authorized viewer connected from {peer}");
+    let authorized_keys: Vec<_> = authorized_clients
+        .iter()
+        .map(|client| *client.key)
+        .collect();
+    channel.require_remote_any(&authorized_keys)?;
+    let authorized_name = authorized_clients
+        .iter()
+        .find(|client| client.key == channel.remote_static_key())
+        .map_or("unknown", |client| client.name);
+    println!("authorized viewer '{authorized_name}' connected from {peer}");
     let mut input = ascry_input::open_physical_console(display)?;
 
     let frame_interval = Duration::from_secs_f64(1.0 / f64::from(target_fps));

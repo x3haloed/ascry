@@ -55,11 +55,15 @@ fn main() {
                 .unwrap_or(30);
             let result = identity::load(Path::new(&identity_path)).and_then(|identity| {
                 let authorized_client = identity::parse_public(&authorized_client)?;
+                let authorized_clients = [stream::AuthorizedPeer {
+                    name: "command-line-client",
+                    key: &authorized_client,
+                }];
                 stream::serve(
                     &bind_address,
                     target_fps,
                     &identity,
-                    &authorized_client,
+                    &authorized_clients,
                     None,
                 )
             });
@@ -75,11 +79,19 @@ fn main() {
             };
             let result = host_config::load(Path::new(&config_path)).and_then(|config| {
                 let identity = identity::load(&config.identity_path)?;
+                let authorized_clients: Vec<_> = config
+                    .authorized_clients
+                    .iter()
+                    .map(|client| stream::AuthorizedPeer {
+                        name: &client.name,
+                        key: &client.key,
+                    })
+                    .collect();
                 stream::serve(
                     &config.bind_address,
                     config.target_fps,
                     &identity,
-                    &config.authorized_client,
+                    &authorized_clients,
                     config.display.as_deref(),
                 )
             });

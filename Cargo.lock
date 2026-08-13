@@ -81,6 +81,7 @@ name = "ascry-session"
 version = "0.1.0"
 dependencies = [
  "snow",
+ "subtle",
  "x25519-dalek",
  "zeroize",
 ]

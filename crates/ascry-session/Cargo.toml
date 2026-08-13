@@ -8,6 +8,7 @@ rust-version.workspace = true
 
 [dependencies]
 snow = "0.10.0"
+subtle = "2.6.1"
 x25519-dalek = { version = "3.0.0", features = ["static_secrets"] }
 zeroize = { version = "1.8.1", features = ["zeroize_derive"] }
 

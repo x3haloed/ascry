@@ -5,6 +5,7 @@ use std::fmt;
 use std::io::{self, Read, Write};
 
 use snow::{Builder, TransportState, params::NoiseParams};
+use subtle::{Choice, ConstantTimeEq as _};
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
 const NOISE_PATTERN: &str = "Noise_XX_25519_ChaChaPoly_BLAKE2s";
@@ -148,6 +149,27 @@ impl<S: Read + Write> SecureChannel<S> {
     /// Returns an error when the connected peer is not the expected endpoint.
     pub fn require_remote(&self, expected: &[u8; 32]) -> Result<(), SessionError> {
         if self.remote_static == *expected {
+            Ok(())
+        } else {
+            Err(SessionError::InvalidIdentity(
+                "the remote endpoint is not authorized",
+            ))
+        }
+    }
+
+    /// Requires the peer to match one member of an authorization set.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the set is empty or the connected peer is not a
+    /// member. Every comparison is evaluated to avoid leaking the matching
+    /// entry through early-exit timing.
+    pub fn require_remote_any(&self, authorized: &[[u8; 32]]) -> Result<(), SessionError> {
+        let mut matched = Choice::from(0);
+        for candidate in authorized {
+            matched |= self.remote_static.ct_eq(candidate);
+        }
+        if bool::from(matched) {
             Ok(())
         } else {
             Err(SessionError::InvalidIdentity(
@@ -314,6 +336,7 @@ mod tests {
         let client_identity = generate_identity().unwrap();
         let expected_server = *server_identity.public_key();
         let expected_client = *client_identity.public_key();
+        let unrelated_client = *generate_identity().unwrap().public_key();
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
         let expected_payload = vec![0x5a; 200_000];
@@ -322,7 +345,9 @@ mod tests {
         let server = thread::spawn(move || {
             let (stream, _) = listener.accept().unwrap();
             let mut channel = SecureChannel::accept(stream, &server_identity).unwrap();
-            channel.require_remote(&expected_client).unwrap();
+            channel
+                .require_remote_any(&[unrelated_client, expected_client])
+                .unwrap();
             assert_eq!(channel.receive().unwrap(), server_payload);
             channel.send(b"accepted").unwrap();
         });
@@ -352,6 +377,12 @@ mod tests {
         assert!(
             channel
                 .require_remote(unrelated_identity.public_key())
+                .is_err()
+        );
+        assert!(channel.require_remote_any(&[]).is_err());
+        assert!(
+            channel
+                .require_remote_any(&[*unrelated_identity.public_key()])
                 .is_err()
         );
         drop(channel);

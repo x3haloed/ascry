@@ -4,10 +4,15 @@ use std::path::{Path, PathBuf};
 
 pub struct HostConfig {
     pub identity_path: PathBuf,
-    pub authorized_client: [u8; 32],
+    pub authorized_clients: Vec<AuthorizedClient>,
     pub bind_address: String,
     pub target_fps: u32,
     pub display: Option<String>,
+}
+
+pub struct AuthorizedClient {
+    pub name: String,
+    pub key: [u8; 32],
 }
 
 pub fn load(path: &Path) -> Result<HostConfig, Box<dyn Error>> {
@@ -17,7 +22,7 @@ pub fn load(path: &Path) -> Result<HostConfig, Box<dyn Error>> {
 
 fn parse(contents: &str, base: &Path) -> Result<HostConfig, Box<dyn Error>> {
     let mut identity_path = None;
-    let mut authorized_client = None;
+    let mut authorized_clients: Vec<AuthorizedClient> = Vec::new();
     let mut bind_address = "127.0.0.1:4949".to_owned();
     let mut target_fps = 30;
     let mut display = None;
@@ -42,7 +47,29 @@ fn parse(contents: &str, base: &Path) -> Result<HostConfig, Box<dyn Error>> {
                     base.join(candidate)
                 });
             }
-            "authorized_client" => authorized_client = Some(super::identity::parse_public(value)?),
+            "authorized_client" => {
+                let (name, key) = value
+                    .split_once(char::is_whitespace)
+                    .ok_or("authorized_client requires a device name followed by its public key")?;
+                let name = name.trim();
+                let key = key.trim();
+                if name.is_empty() || name.contains('=') {
+                    return Err(
+                        "authorized client names must be non-empty and cannot contain '='".into(),
+                    );
+                }
+                if authorized_clients.iter().any(|client| client.name == name) {
+                    return Err(format!("duplicate authorized client name '{name}'").into());
+                }
+                let key = super::identity::parse_public(key)?;
+                if authorized_clients.iter().any(|client| client.key == key) {
+                    return Err("duplicate authorized client public key".into());
+                }
+                authorized_clients.push(AuthorizedClient {
+                    name: name.to_owned(),
+                    key,
+                });
+            }
             "bind" => value.clone_into(&mut bind_address),
             "target_fps" => target_fps = value.parse()?,
             "display" => display = Some(value.to_owned()),
@@ -52,9 +79,12 @@ fn parse(contents: &str, base: &Path) -> Result<HostConfig, Box<dyn Error>> {
     if target_fps == 0 {
         return Err("target_fps must be greater than zero".into());
     }
+    if authorized_clients.is_empty() {
+        return Err("host config requires at least one authorized_client".into());
+    }
     Ok(HostConfig {
         identity_path: identity_path.ok_or("host config requires identity")?,
-        authorized_client: authorized_client.ok_or("host config requires authorized_client")?,
+        authorized_clients,
         bind_address,
         target_fps,
         display,
@@ -72,7 +102,8 @@ mod tests {
         let key = "11".repeat(32);
         let config = parse(
             &format!(
-                "identity = host.key\nauthorized_client = {key}\nbind = 0.0.0.0:4949\ntarget_fps = 60\ndisplay = :0\n"
+                "identity = host.key\nauthorized_client = macbook {key}\nauthorized_client = travel-laptop {}\nbind = 0.0.0.0:4949\ntarget_fps = 60\ndisplay = :0\n",
+                "22".repeat(32),
             ),
             Path::new("/etc/ascry"),
         )
@@ -81,11 +112,37 @@ mod tests {
         assert_eq!(config.bind_address, "0.0.0.0:4949");
         assert_eq!(config.target_fps, 60);
         assert_eq!(config.display.as_deref(), Some(":0"));
+        assert_eq!(config.authorized_clients.len(), 2);
+        assert_eq!(config.authorized_clients[0].name, "macbook");
     }
 
     #[test]
     fn rejects_unknown_keys_and_missing_authorization() {
         assert!(parse("identity=host.key\nunknown=true", Path::new(".")).is_err());
         assert!(parse("identity=host.key", Path::new(".")).is_err());
+    }
+
+    #[test]
+    fn rejects_duplicate_client_names_and_keys() {
+        let key = "11".repeat(32);
+        assert!(
+            parse(
+                &format!(
+                    "identity=host.key\nauthorized_client=one {key}\nauthorized_client=one {}",
+                    "22".repeat(32)
+                ),
+                Path::new("."),
+            )
+            .is_err()
+        );
+        assert!(
+            parse(
+                &format!(
+                    "identity=host.key\nauthorized_client=one {key}\nauthorized_client=two {key}"
+                ),
+                Path::new("."),
+            )
+            .is_err()
+        );
     }
 }

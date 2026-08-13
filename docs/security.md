@@ -9,7 +9,8 @@ not a claim that Ascry has received an independent security audit.
 - A Noise `XX_25519_ChaChaPoly_BLAKE2s` handshake establishes transport keys
   and mutually reveals the endpoints' static public keys.
 - The host serves a session only when the connecting client's public key
-  exactly matches an explicitly configured authorized key.
+  exactly matches one member of its explicitly configured, named authorization
+  set.
 - The client continues only when the host public key exactly matches its pinned
   expected key.
 - Application messages are encrypted and authenticated in bounded records.
@@ -41,7 +42,6 @@ Using disposable identities on the real Debian host and macOS client:
 ## Known gaps before alpha
 
 - Public-key exchange is manual; there is no safe in-product pairing ceremony.
-- The host accepts only one authorized key per invocation.
 - Private-key storage does not yet use macOS Keychain, Windows credential
   protection, or a Linux secret service.
 - There is no authorization policy per capability; an accepted session is

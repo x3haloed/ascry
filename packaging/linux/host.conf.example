@@ -1,6 +1,8 @@
 # Paths are resolved relative to this file.
 identity = host.key
-authorized_client = REPLACE_WITH_CLIENT_PUBLIC_KEY
+authorized_client = macbook REPLACE_WITH_CLIENT_PUBLIC_KEY
+# Repeat with a unique device name to authorize another personal computer:
+# authorized_client = travel-laptop REPLACE_WITH_ANOTHER_PUBLIC_KEY
 
 # Loopback is safest when connecting through SSH or a VPN.
 bind = 127.0.0.1:4949

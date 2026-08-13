@@ -100,8 +100,10 @@ install -Dm644 packaging/linux/ascry-host.service \
   ~/.config/systemd/user/ascry-host.service
 ```
 
-Create `~/.config/ascry/host.key`, replace the client public key in
-`host.conf`, then enable the host:
+Create `~/.config/ascry/host.key`, replace the named client public key in
+`host.conf`, and repeat `authorized_client = DEVICE_NAME PUBLIC_KEY` for each
+personal computer that may connect. Removing a line revokes that device the
+next time the service starts. Then enable the host:
 
 ```sh
 systemctl --user daemon-reload
