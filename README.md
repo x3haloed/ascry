@@ -69,9 +69,9 @@ cargo run --release --bin ascry -- \
 doctor command resolves the bind address, captures the physical console, opens
 the input backend, and reports the configured device names and capture timing.
 `install-host` copies the currently running optimized binary to a stable
-per-user location and writes a native systemd user unit or macOS LaunchAgent;
-it refuses to overwrite an existing installation and prints the activation
-command.
+per-user location and writes a native systemd user unit, macOS LaunchAgent, or
+Windows Task Scheduler definition; it refuses to overwrite an existing
+installation and prints the activation command.
 
 On an X11 Linux host:
 
@@ -134,13 +134,18 @@ command printed by `install-host`. Screen Recording and Accessibility access
 must be granted to the stable installed binary, not only to a development
 terminal.
 
+On Windows, run the printed `schtasks /Create` command. The generated task
+starts at the owner's interactive logon without elevation, so it can reach the
+physical console while preserving Windows' integrity boundary. It stores no
+account password and does not run as SYSTEM.
+
 Repeat `authorized_client = DEVICE_NAME PUBLIC_KEY` in `host.conf` for each
 personal computer that may connect. Removing a line revokes that device the
 next time the host process starts.
 
 The service stays available across sequential viewer sessions and restarts if
-the host process fails. Current Linux and macOS services control the logged-in
-physical-console session; after a reboot, that graphical session must exist
-(for example through the machine owner's normal login or deliberately
-configured auto-login). Pre-login and monitor-free desktops remain
-publication-readiness work.
+the host process fails. Current Linux, macOS, and Windows services control the
+logged-in physical-console session; after a reboot, that graphical session
+must exist (for example through the machine owner's normal login or
+deliberately configured auto-login). Pre-login and monitor-free desktops
+remain publication-readiness work.

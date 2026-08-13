@@ -77,3 +77,9 @@ User Interface Privilege Isolation. It can inject only into applications at an
 equal or lower integrity level. Elevating the unattended host merely to bypass
 that boundary is not an acceptable default; elevated-management behavior must
 be designed and authorized explicitly.
+
+The Windows unattended installer follows that rule: it generates an
+interactive-token, least-privilege logon task for the current owner. The task
+contains neither a password nor a SYSTEM identity. Consequently, it begins
+only after that owner has logged in and cannot control elevated application
+windows.

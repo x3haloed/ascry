@@ -1,24 +1,26 @@
 use std::error::Error;
-#[cfg(any(target_os = "linux", target_os = "macos", test))]
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows", test))]
 use std::fs::{self, OpenOptions};
-#[cfg(any(target_os = "linux", target_os = "macos", test))]
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows", test))]
 use std::io::Write as _;
 use std::path::Path;
-#[cfg(any(target_os = "linux", target_os = "macos", test))]
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows", test))]
 use std::path::PathBuf;
 
 pub fn install(config_path: &Path) -> Result<(), Box<dyn Error>> {
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
     {
         let _ = config_path;
         return Err("unattended host installation is not implemented on this platform".into());
     }
 
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
     {
         let config_path = config_path.canonicalize()?;
         let _config = super::host_config::load(&config_path)?;
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         let home = std::env::var_os("HOME").ok_or("HOME is not available")?;
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         let home = PathBuf::from(home);
         let source_binary = std::env::current_exe()?.canonicalize()?;
 
@@ -31,7 +33,7 @@ pub fn install(config_path: &Path) -> Result<(), Box<dyn Error>> {
                 binary,
                 service,
                 contents,
-                "Run: systemctl --user daemon-reload && systemctl --user enable --now ascry-host.service",
+                "Run: systemctl --user daemon-reload && systemctl --user enable --now ascry-host.service".to_owned(),
             )
         };
 
@@ -44,8 +46,30 @@ pub fn install(config_path: &Path) -> Result<(), Box<dyn Error>> {
                 binary,
                 service,
                 contents,
-                "Log out and back in, or run: launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.ascry.host.plist",
+                "Log out and back in, or run: launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.ascry.host.plist".to_owned(),
             )
+        };
+
+        #[cfg(target_os = "windows")]
+        let (binary_path, service_path, service_contents, activation) = {
+            let local_app_data = PathBuf::from(
+                std::env::var_os("LOCALAPPDATA").ok_or("LOCALAPPDATA is not available")?,
+            );
+            let app_data =
+                PathBuf::from(std::env::var_os("APPDATA").ok_or("APPDATA is not available")?);
+            let username = std::env::var("USERNAME").map_err(|_| "USERNAME is not available")?;
+            let principal = match std::env::var("USERDOMAIN") {
+                Ok(domain) if !domain.is_empty() => format!(r"{domain}\{username}"),
+                _ => username,
+            };
+            let binary = local_app_data.join("Ascry/ascry.exe");
+            let service = app_data.join("Ascry/AscryHost.xml");
+            let contents = render_task_scheduler(&binary, &config_path, &principal)?;
+            let activation = format!(
+                "Run: schtasks /Create /TN AscryHost /XML \"{}\"",
+                service.display()
+            );
+            (binary, service, contents, activation)
         };
 
         if binary_path.exists() || service_path.exists() {
@@ -77,7 +101,7 @@ pub fn install(config_path: &Path) -> Result<(), Box<dyn Error>> {
     }
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos", test))]
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows", test))]
 fn path_text(path: &Path) -> Result<&str, Box<dyn Error>> {
     path.to_str()
         .ok_or_else(|| "service paths must be valid UTF-8".into())
@@ -112,7 +136,7 @@ fn render_launchd(binary: &Path, config: &Path) -> Result<String, Box<dyn Error>
     ))
 }
 
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", target_os = "windows", test))]
 fn xml_escape(value: &str) -> Result<String, Box<dyn Error>> {
     if value.contains(['\0']) {
         return Err("service paths cannot contain NUL".into());
@@ -125,6 +149,24 @@ fn xml_escape(value: &str) -> Result<String, Box<dyn Error>> {
         .replace('\'', "&apos;"))
 }
 
+#[cfg(any(target_os = "windows", test))]
+fn render_task_scheduler(
+    binary: &Path,
+    config: &Path,
+    principal: &str,
+) -> Result<String, Box<dyn Error>> {
+    let binary = xml_escape(path_text(binary)?)?;
+    let principal = xml_escape(principal)?;
+    let config = path_text(config)?;
+    if config.contains(['\n', '\r', '"']) {
+        return Err("the Windows host config path cannot contain newlines or quotes".into());
+    }
+    let arguments = xml_escape(&format!("serve-config \"{config}\""))?;
+    Ok(format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<Task version=\"1.4\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">\n  <Triggers><LogonTrigger><Enabled>true</Enabled></LogonTrigger></Triggers>\n  <Principals><Principal id=\"Author\"><UserId>{principal}</UserId><LogonType>InteractiveToken</LogonType><RunLevel>LeastPrivilege</RunLevel></Principal></Principals>\n  <Settings>\n    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>\n    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>\n    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>\n    <AllowHardTerminate>true</AllowHardTerminate>\n    <StartWhenAvailable>true</StartWhenAvailable>\n    <RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable>\n    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>\n    <RestartOnFailure><Interval>PT1M</Interval><Count>999</Count></RestartOnFailure>\n  </Settings>\n  <Actions Context=\"Author\"><Exec><Command>{binary}</Command><Arguments>{arguments}</Arguments></Exec></Actions>\n</Task>\n"
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     #[cfg(target_os = "macos")]
@@ -133,7 +175,7 @@ mod tests {
     #[cfg(target_os = "macos")]
     use std::process::{Command, Stdio};
 
-    use super::{render_launchd, render_systemd};
+    use super::{render_launchd, render_systemd, render_task_scheduler};
 
     #[test]
     fn service_definitions_quote_paths_without_shells() {
@@ -144,6 +186,24 @@ mod tests {
         let launchd = render_launchd(binary, config).unwrap();
         assert!(launchd.contains("Ascry &amp; tools/ascry"));
         assert!(!launchd.contains("/bin/sh"));
+    }
+
+    #[test]
+    fn windows_task_runs_in_the_interactive_session_without_elevation() {
+        let task = render_task_scheduler(
+            Path::new(r"C:\Users\Owner Name\AppData\Local\Ascry\ascry.exe"),
+            Path::new(r"C:\Users\Owner Name\Ascry & private\host.conf"),
+            r"DESKTOP-ONE\Owner Name",
+        )
+        .unwrap();
+        assert!(task.contains(r"<UserId>DESKTOP-ONE\Owner Name</UserId>"));
+        assert!(task.contains("<LogonType>InteractiveToken</LogonType>"));
+        assert!(task.contains("<RunLevel>LeastPrivilege</RunLevel>"));
+        assert!(task.contains(
+            "serve-config &quot;C:\\Users\\Owner Name\\Ascry &amp; private\\host.conf&quot;"
+        ));
+        assert!(!task.contains("<UserId>SYSTEM</UserId>"));
+        assert!(!task.contains("<Password>"));
     }
 
     #[cfg(target_os = "macos")]
