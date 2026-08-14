@@ -44,6 +44,9 @@ A person can use Ascry to access and manage their own computers from elsewhereâ€
 - **Invariant:** Routine administration does not require commands and other text to be retyped character by character on the remote computer.
   **Evidence:** During real Windows setup, the project owner explicitly reported that lacking paste or a physical keyboard made continued administration unreasonably difficult.
 
+- **Invariant:** Routine setup, pairing, connection, reconnection, and access management are available through an understandable graphical application without editing configuration files or using a shell.
+  **Evidence:** The project owner accepted this as the defining Beta outcome and chose a computer-centered home with an obvious Add a computer action followed by a clear access/allow-access role choice.
+
 ## Prediction errors
 
 <!--

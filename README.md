@@ -25,6 +25,8 @@ Native CI also publishes commit-addressed optimized binaries for Ubuntu,
 macOS, and Windows; see [docs/builds.md](docs/builds.md).
 The requirement-by-requirement personal-access alpha audit is maintained in
 [docs/alpha-readiness.md](docs/alpha-readiness.md).
+The next milestone and its real-use acceptance criteria are defined in
+[docs/beta-target.md](docs/beta-target.md).
 
 ## License
 
