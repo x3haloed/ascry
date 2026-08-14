@@ -191,10 +191,9 @@ fn validate_installed_host() -> Result<(), Box<dyn Error>> {
         if !uid.status.success() {
             return Err("could not determine the current macOS user id".into());
         }
-        let target = format!(
-            "gui/{}/com.ascry.host",
-            String::from_utf8(uid.stdout)?.trim()
-        );
+        let uid = String::from_utf8(uid.stdout)?;
+        let uid = uid.trim();
+        let target = format!("gui/{uid}/com.ascry.host");
         run_checked(
             Command::new("launchctl").args(["print", &target]),
             "find a loaded launchd host; run install-host and activate the service first",
@@ -221,10 +220,24 @@ fn restart_installed_host() -> Result<(), Box<dyn Error>> {
         if !uid.status.success() {
             return Err("could not determine the current macOS user id".into());
         }
-        let target = format!(
-            "gui/{}/com.ascry.host",
-            String::from_utf8(uid.stdout)?.trim()
-        );
+        let uid = String::from_utf8(uid.stdout)?;
+        let uid = uid.trim();
+        let target = format!("gui/{uid}/com.ascry.host");
+        if !Command::new("launchctl")
+            .args(["print", &target])
+            .status()?
+            .success()
+        {
+            let home = PathBuf::from(std::env::var_os("HOME").ok_or("HOME is not available")?);
+            let service = home.join("Library/LaunchAgents/com.ascry.host.plist");
+            run_checked(
+                Command::new("launchctl")
+                    .arg("bootstrap")
+                    .arg(format!("gui/{uid}"))
+                    .arg(&service),
+                "bootstrap the launchd host",
+            )?;
+        }
         run_checked(
             Command::new("launchctl").args(["kickstart", "-k", &target]),
             "restart the launchd host",
@@ -236,6 +249,60 @@ fn restart_installed_host() -> Result<(), Box<dyn Error>> {
         start_windows_host()?;
     }
     Ok(())
+}
+
+pub fn prepare_host(config_path: &Path) -> Result<(), Box<dyn Error>> {
+    #[cfg(target_os = "linux")]
+    {
+        let home = PathBuf::from(std::env::var_os("HOME").ok_or("HOME is not available")?);
+        let binary = home.join(".local/bin/ascry");
+        let service = home.join(".config/systemd/user/ascry-host.service");
+        if !binary.exists() || !service.exists() {
+            install(config_path)?;
+        }
+        run_checked(
+            Command::new("systemctl").args(["--user", "daemon-reload"]),
+            "reload systemd user services",
+        )?;
+        run_checked(
+            Command::new("systemctl").args(["--user", "enable", "--now", "ascry-host.service"]),
+            "enable and start the systemd user host",
+        )?;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let home = PathBuf::from(std::env::var_os("HOME").ok_or("HOME is not available")?);
+        let binary = home.join("Library/Application Support/Ascry/ascry");
+        let service = home.join("Library/LaunchAgents/com.ascry.host.plist");
+        if !binary.exists() || !service.exists() {
+            install(config_path)?;
+        }
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let local_app_data =
+            PathBuf::from(std::env::var_os("LOCALAPPDATA").ok_or("LOCALAPPDATA is not available")?);
+        let app_data =
+            PathBuf::from(std::env::var_os("APPDATA").ok_or("APPDATA is not available")?);
+        let binary = local_app_data.join("Ascry").join("ascry.exe");
+        let service = app_data.join("Ascry").join("AscryHost.xml");
+        if !binary.exists() || !service.exists() {
+            install(config_path)?;
+        }
+        if !Command::new("schtasks")
+            .args(["/Query", "/TN", "AscryHost"])
+            .status()?
+            .success()
+        {
+            run_checked(
+                Command::new("schtasks")
+                    .args(["/Create", "/TN", "AscryHost", "/XML"])
+                    .arg(&service),
+                "register the AscryHost scheduled task",
+            )?;
+        }
+    }
+    restart_installed_host()
 }
 
 pub fn reload_host_authorization() -> Result<(), Box<dyn Error>> {
@@ -412,28 +479,18 @@ pub fn install(config_path: &Path) -> Result<(), Box<dyn Error>> {
             (binary, service, contents, activation)
         };
 
-        if binary_path.exists() || service_path.exists() {
-            return Err(
-                "an Ascry host installation already exists; no files were overwritten".into(),
-            );
+        install_or_reuse_binary(&source_binary, &binary_path)?;
+        if service_path.exists() {
+            if fs::read(&service_path)? != service_contents.as_bytes() {
+                return Err(format!(
+                    "a different Ascry service definition already exists at {}; no file was overwritten",
+                    service_path.display()
+                )
+                .into());
+            }
+        } else {
+            write_new_file(&service_path, service_contents.as_bytes())?;
         }
-        if let Some(parent) = binary_path.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        if let Some(parent) = service_path.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        fs::copy(source_binary, &binary_path)?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt as _;
-            fs::set_permissions(&binary_path, fs::Permissions::from_mode(0o755))?;
-        }
-        let mut service_options = OpenOptions::new();
-        service_options.write(true).create_new(true);
-        let mut service_file = service_options.open(&service_path)?;
-        service_file.write_all(service_contents.as_bytes())?;
-        service_file.flush()?;
         println!("installed_binary: {}", binary_path.display());
         println!("installed_service: {}", service_path.display());
         println!("{activation}");

@@ -230,6 +230,7 @@ impl AscryApp {
                 if !config.exists() {
                     crate::host_config::create_unpaired(&config)?;
                 }
+                crate::service::prepare_host(&config)?;
                 crate::pairing::host_with_approval(
                     &config,
                     PAIR_ADDRESS,

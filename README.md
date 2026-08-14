@@ -75,6 +75,8 @@ Build an ad-hoc-signed universal app for Apple Silicon and Intel Macs:
 The resulting `dist/Ascry-macos-universal.zip` can be moved to another Mac,
 unzipped, and dragged into Applications. Because this preview is not notarized,
 macOS may require the first launch through **Control-click → Open**.
+Choosing **Allow access to this Mac** installs and starts the per-user host
+automatically; a separate terminal installation is not required.
 
 The current prototype streams independently decodable QOI frames over a
 versioned, receiver-paced protocol inside a mutually identified Noise XX
