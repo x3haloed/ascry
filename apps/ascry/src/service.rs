@@ -479,7 +479,7 @@ pub fn install(config_path: &Path) -> Result<(), Box<dyn Error>> {
             (binary, service, contents, activation)
         };
 
-        install_or_reuse_binary(&source_binary, &binary_path)?;
+        install_or_update_host_binary(&source_binary, &binary_path)?;
         if service_path.exists() {
             if fs::read(&service_path)? != service_contents.as_bytes() {
                 return Err(format!(
@@ -496,6 +496,28 @@ pub fn install(config_path: &Path) -> Result<(), Box<dyn Error>> {
         println!("{activation}");
         Ok(())
     }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+fn install_or_update_host_binary(source: &Path, destination: &Path) -> Result<(), Box<dyn Error>> {
+    if !destination.exists() {
+        return install_or_reuse_binary(source, destination);
+    }
+    if fs::read(source)? == fs::read(destination)? {
+        return Ok(());
+    }
+    let staged = staged_update_path(destination)?;
+    fs::copy(source, &staged)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        fs::set_permissions(&staged, fs::Permissions::from_mode(0o755))?;
+    }
+    if let Err(error) = replace_atomically(&staged, destination) {
+        let _ = fs::remove_file(staged);
+        return Err(error);
+    }
+    Ok(())
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
@@ -702,10 +724,32 @@ mod tests {
     use std::process::{Command, Stdio};
 
     use super::{
-        launcher_slug, render_cmd_launcher, render_command_launcher, render_desktop_launcher,
-        render_launchd, render_systemd, render_task_scheduler, replace_atomically,
-        validate_launcher_name,
+        install_or_update_host_binary, launcher_slug, render_cmd_launcher, render_command_launcher,
+        render_desktop_launcher, render_launchd, render_systemd, render_task_scheduler,
+        replace_atomically, validate_launcher_name,
     };
+
+    #[test]
+    fn partial_host_install_replaces_a_stale_binary() {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let directory = std::env::temp_dir().join(format!(
+            "ascry-partial-install-test-{}-{nonce}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&directory).unwrap();
+        let source = directory.join("new-ascry");
+        let destination = directory.join("installed-ascry");
+        fs::write(&source, b"new complete binary").unwrap();
+        fs::write(&destination, b"stale binary").unwrap();
+
+        install_or_update_host_binary(&source, &destination).unwrap();
+
+        assert_eq!(fs::read(&destination).unwrap(), b"new complete binary");
+        fs::remove_dir_all(directory).unwrap();
+    }
 
     #[test]
     fn atomic_replacement_moves_a_complete_staged_file_over_the_destination() {
