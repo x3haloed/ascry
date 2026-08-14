@@ -14,6 +14,9 @@ use std::time::{Duration, Instant};
 use std::{fs::OpenOptions, path::Path};
 
 #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
+use std::{cell::RefCell, rc::Rc};
+
+#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
 use ascry_adaptation::{CadenceController, DeliverySample};
 use ascry_media::{AdaptiveQoiEncoder, H264Encoder, RawFrame};
 #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
@@ -329,6 +332,7 @@ fn serve_client(
     host_log(log_file, &format!("video backend selected {backend}"));
     let mut pointer_observation_attempted = false;
     let mut observed_key_usage = None;
+    let mut input_telemetry = InputTelemetry::new();
 
     let session_result = (|| -> Result<(), Box<dyn Error>> {
         loop {
@@ -337,6 +341,7 @@ fn serve_client(
                 MessageType::Input => {
                     let event = read_input_event(request.as_slice())?;
                     input.apply(event)?;
+                    input_telemetry.observe(event, log_file);
                     observe_input(
                         event,
                         input.as_ref(),
@@ -516,6 +521,62 @@ fn negotiate_host_media(
         ),
     );
     Ok(selection)
+}
+
+struct InputTelemetry {
+    started: Instant,
+    last_report: Instant,
+    moves: usize,
+    buttons: usize,
+    keys: usize,
+    scrolls: usize,
+    releases: usize,
+    last_pointer: Option<(u16, u16)>,
+}
+
+impl InputTelemetry {
+    fn new() -> Self {
+        let now = Instant::now();
+        Self {
+            started: now,
+            last_report: now,
+            moves: 0,
+            buttons: 0,
+            keys: 0,
+            scrolls: 0,
+            releases: 0,
+            last_pointer: None,
+        }
+    }
+
+    fn observe(&mut self, event: InputEvent, log_file: &mut Option<std::fs::File>) {
+        match event {
+            InputEvent::PointerMove { x, y } => {
+                self.moves += 1;
+                self.last_pointer = Some((x, y));
+            }
+            InputEvent::PointerButton { .. } => self.buttons += 1,
+            InputEvent::Key { .. } => self.keys += 1,
+            InputEvent::Scroll { .. } => self.scrolls += 1,
+            InputEvent::ReleaseAll => self.releases += 1,
+        }
+        if self.last_report.elapsed() >= Duration::from_secs(2) {
+            host_log(
+                log_file,
+                &format!(
+                    "remote input summary elapsed_ms={} moves={} buttons={} keys={} scrolls={} releases={} last_pointer={:?}",
+                    self.started.elapsed().as_millis(),
+                    self.moves,
+                    self.buttons,
+                    self.keys,
+                    self.scrolls,
+                    self.releases,
+                    self.last_pointer
+                ),
+            );
+            self.last_report = Instant::now();
+        }
+    }
 }
 
 fn observe_input(
@@ -1218,7 +1279,15 @@ pub fn view(
     expected_host: &[u8; 32],
 ) -> Result<(), Box<dyn Error>> {
     let mut window = Some(open_viewer_window("Ascry — connecting")?);
-    view_attempt(address, identity, expected_host, &mut window, &mut || {})
+    let ordered_keys = install_ordered_key_input(window.as_mut().expect("viewer window exists"));
+    view_attempt(
+        address,
+        identity,
+        expected_host,
+        &mut window,
+        &ordered_keys,
+        &mut || {},
+    )
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
@@ -1230,11 +1299,17 @@ pub fn view_reconnecting(
 ) -> Result<(), Box<dyn Error>> {
     let mut outage_started = None;
     let mut window = Some(open_viewer_window("Ascry — connecting")?);
+    let ordered_keys = install_ordered_key_input(window.as_mut().expect("viewer window exists"));
     loop {
         let mut established = false;
-        match view_attempt(address, identity, expected_host, &mut window, &mut || {
-            established = true;
-        }) {
+        match view_attempt(
+            address,
+            identity,
+            expected_host,
+            &mut window,
+            &ordered_keys,
+            &mut || established = true,
+        ) {
             Ok(()) => return Ok(()),
             Err(error) if reconnect_for.is_zero() => return Err(error),
             Err(error) => {
@@ -1262,6 +1337,52 @@ pub fn view_reconnecting(
             }
         }
     }
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
+type OrderedKeyQueue = Rc<RefCell<Vec<OrderedKeyEvent>>>;
+
+#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
+enum OrderedKeyEvent {
+    Key(minifb::Key, bool),
+    #[cfg(target_os = "macos")]
+    Character(u32),
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
+struct OrderedKeyInput {
+    events: OrderedKeyQueue,
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
+impl minifb::InputCallback for OrderedKeyInput {
+    fn add_char(&mut self, unicode: u32) {
+        #[cfg(target_os = "macos")]
+        self.events
+            .borrow_mut()
+            .push(OrderedKeyEvent::Character(unicode));
+        #[cfg(not(target_os = "macos"))]
+        let _ = unicode;
+    }
+
+    fn set_key_state(&mut self, key: minifb::Key, pressed: bool) {
+        #[cfg(target_os = "macos")]
+        if is_modifier_key(key) || is_printable_key(key) {
+            return;
+        }
+        self.events
+            .borrow_mut()
+            .push(OrderedKeyEvent::Key(key, pressed));
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
+fn install_ordered_key_input(window: &mut minifb::Window) -> OrderedKeyQueue {
+    let events = Rc::new(RefCell::new(Vec::new()));
+    window.set_input_callback(Box::new(OrderedKeyInput {
+        events: Rc::clone(&events),
+    }));
+    events
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
@@ -1362,6 +1483,7 @@ fn view_attempt(
     identity: &StaticIdentity,
     expected_host: &[u8; 32],
     window: &mut Option<minifb::Window>,
+    ordered_keys: &OrderedKeyQueue,
     ready: &mut dyn FnMut(),
 ) -> Result<(), Box<dyn Error>> {
     use std::collections::{HashSet, VecDeque};
@@ -1466,6 +1588,7 @@ fn view_attempt(
         if !is_active && was_active {
             send_input(&mut channel, InputEvent::ReleaseAll)?;
             previous_keys.clear();
+            ordered_keys.borrow_mut().clear();
             previous_buttons.fill(false);
             previous_pointer = None;
             paste_chord_active = false;
@@ -1479,6 +1602,7 @@ fn view_attempt(
             &mut previous_buttons,
             &mut previous_pointer,
             &mut paste_chord_active,
+            ordered_keys,
         )?;
         was_active = is_active;
 
@@ -1606,6 +1730,7 @@ fn rgb_pixel(pixel: &[u8]) -> u32 {
 #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
 #[allow(
     clippy::too_many_arguments,
+    clippy::too_many_lines,
     reason = "input snapshots are explicit until the client state becomes its own type"
 )]
 fn send_window_input(
@@ -1617,16 +1742,20 @@ fn send_window_input(
     previous_buttons: &mut [bool; 3],
     previous_pointer: &mut Option<(u16, u16)>,
     paste_chord_active: &mut bool,
+    ordered_keys: &OrderedKeyQueue,
 ) -> Result<(), Box<dyn Error>> {
     use std::collections::HashSet;
 
     use minifb::{MouseButton, MouseMode};
 
     let current_keys: HashSet<_> = window.get_keys().into_iter().collect();
+    #[cfg(target_os = "macos")]
+    let current_keys = keys_with_native_macos_modifiers(current_keys)?;
     let paste_pressed = paste_shortcut_pressed(&current_keys);
     if paste_pressed && !*paste_chord_active {
         send_input(channel, InputEvent::ReleaseAll)?;
         previous_keys.clear();
+        ordered_keys.borrow_mut().clear();
         match local_clipboard_text() {
             Ok(text) => {
                 let mut message = Vec::new();
@@ -1642,8 +1771,13 @@ fn send_window_input(
         *previous_keys = current_keys;
         return Ok(());
     }
-    for key in current_keys.difference(previous_keys) {
-        if let Some(usage) = key_to_hid_usage(*key) {
+    let missing_modifier_presses: Vec<_> = current_keys
+        .difference(previous_keys)
+        .copied()
+        .filter(|key| is_modifier_key(*key))
+        .collect();
+    for key in missing_modifier_presses {
+        if let Some(usage) = key_to_hid_usage(key) {
             send_input(
                 channel,
                 InputEvent::Key {
@@ -1651,10 +1785,30 @@ fn send_window_input(
                     pressed: true,
                 },
             )?;
+            previous_keys.insert(key);
         }
     }
-    for key in previous_keys.difference(&current_keys) {
-        if let Some(usage) = key_to_hid_usage(*key) {
+    for event in ordered_keys.borrow_mut().drain(..) {
+        match event {
+            OrderedKeyEvent::Key(key, pressed) => {
+                if let Some(usage) = key_to_hid_usage(key) {
+                    send_input(channel, InputEvent::Key { usage, pressed })?;
+                    if pressed {
+                        previous_keys.insert(key);
+                    } else {
+                        previous_keys.remove(&key);
+                    }
+                }
+            }
+            #[cfg(target_os = "macos")]
+            OrderedKeyEvent::Character(unicode) => {
+                send_macos_character(channel, unicode, previous_keys)?;
+            }
+        }
+    }
+    let missing_releases: Vec<_> = previous_keys.difference(&current_keys).copied().collect();
+    for key in missing_releases {
+        if let Some(usage) = key_to_hid_usage(key) {
             send_input(
                 channel,
                 InputEvent::Key {
@@ -1663,8 +1817,8 @@ fn send_window_input(
                 },
             )?;
         }
+        previous_keys.remove(&key);
     }
-    *previous_keys = current_keys;
 
     let buttons = [
         (MouseButton::Left, PointerButton::Left),
@@ -1716,6 +1870,151 @@ fn send_window_input(
         }
     }
     Ok(())
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
+fn is_modifier_key(key: minifb::Key) -> bool {
+    matches!(
+        key,
+        minifb::Key::LeftShift
+            | minifb::Key::RightShift
+            | minifb::Key::LeftCtrl
+            | minifb::Key::RightCtrl
+            | minifb::Key::LeftAlt
+            | minifb::Key::RightAlt
+            | minifb::Key::LeftSuper
+            | minifb::Key::RightSuper
+    )
+}
+
+#[cfg(target_os = "macos")]
+fn is_printable_key(key: minifb::Key) -> bool {
+    use minifb::Key;
+    matches!(
+        key,
+        Key::A
+            | Key::B
+            | Key::C
+            | Key::D
+            | Key::E
+            | Key::F
+            | Key::G
+            | Key::H
+            | Key::I
+            | Key::J
+            | Key::K
+            | Key::L
+            | Key::M
+            | Key::N
+            | Key::O
+            | Key::P
+            | Key::Q
+            | Key::R
+            | Key::S
+            | Key::T
+            | Key::U
+            | Key::V
+            | Key::W
+            | Key::X
+            | Key::Y
+            | Key::Z
+            | Key::Key0
+            | Key::Key1
+            | Key::Key2
+            | Key::Key3
+            | Key::Key4
+            | Key::Key5
+            | Key::Key6
+            | Key::Key7
+            | Key::Key8
+            | Key::Key9
+            | Key::Space
+            | Key::Minus
+            | Key::Equal
+            | Key::LeftBracket
+            | Key::RightBracket
+            | Key::Backslash
+            | Key::Semicolon
+            | Key::Apostrophe
+            | Key::Comma
+            | Key::Period
+            | Key::Slash
+    )
+}
+
+#[cfg(not(target_os = "macos"))]
+fn is_printable_key(_key: minifb::Key) -> bool {
+    false
+}
+
+#[cfg(target_os = "macos")]
+fn send_macos_character(
+    channel: &mut SecureChannel<TcpStream>,
+    unicode: u32,
+    held_keys: &mut std::collections::HashSet<minifb::Key>,
+) -> Result<(), Box<dyn Error>> {
+    let byte = u8::try_from(unicode).map_err(|_| "Unicode text input is not implemented yet")?;
+    let (usage, needs_shift) = ascii_key(byte)?;
+    let shift_held = held_keys.contains(&minifb::Key::LeftShift);
+    if needs_shift && !shift_held {
+        send_input(
+            channel,
+            InputEvent::Key {
+                usage: 0xe1,
+                pressed: true,
+            },
+        )?;
+    }
+    send_input(
+        channel,
+        InputEvent::Key {
+            usage,
+            pressed: true,
+        },
+    )?;
+    send_input(
+        channel,
+        InputEvent::Key {
+            usage,
+            pressed: false,
+        },
+    )?;
+    if needs_shift && !shift_held {
+        send_input(
+            channel,
+            InputEvent::Key {
+                usage: 0xe1,
+                pressed: false,
+            },
+        )?;
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn keys_with_native_macos_modifiers(
+    mut keys: std::collections::HashSet<minifb::Key>,
+) -> Result<std::collections::HashSet<minifb::Key>, Box<dyn Error>> {
+    use core_graphics::event::{CGEvent, CGEventFlags};
+    use core_graphics::event_source::{CGEventSource, CGEventSourceStateID};
+
+    keys.retain(|key| !is_modifier_key(*key));
+    let source = CGEventSource::new(CGEventSourceStateID::HIDSystemState)
+        .map_err(|()| "could not inspect local macOS modifier state")?;
+    let flags = CGEvent::new(source)
+        .map_err(|()| "could not inspect local macOS modifier state")?
+        .get_flags();
+    for (flag, key) in [
+        (CGEventFlags::CGEventFlagShift, minifb::Key::LeftShift),
+        (CGEventFlags::CGEventFlagControl, minifb::Key::LeftCtrl),
+        (CGEventFlags::CGEventFlagAlternate, minifb::Key::LeftAlt),
+        (CGEventFlags::CGEventFlagCommand, minifb::Key::LeftSuper),
+    ] {
+        if flags.contains(flag) {
+            keys.insert(key);
+        }
+    }
+    Ok(keys)
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]

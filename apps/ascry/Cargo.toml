@@ -20,6 +20,7 @@ eframe = { version = "0.31.1", default-features = false, features = ["accesskit"
 mdns-sd = "0.21.0"
 
 [target.'cfg(target_os = "macos")'.dependencies]
+core-graphics = { version = "0.25.0", features = ["highsierra"] }
 minifb = { version = "0.28.0", default-features = false }
 
 [target.'cfg(target_os = "linux")'.dependencies]
