@@ -1266,7 +1266,8 @@ pub fn view_reconnecting(
 
 #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
 fn open_viewer_window(title: &str) -> Result<minifb::Window, Box<dyn Error>> {
-    let mut window = open_sized_viewer_window(title, STATUS_SURFACE_WIDTH, STATUS_SURFACE_HEIGHT)?;
+    let mut window =
+        open_sized_viewer_window(title, STATUS_SURFACE_WIDTH, STATUS_SURFACE_HEIGHT, true)?;
     window.update_with_buffer(
         &vec![0x10_10_18; STATUS_SURFACE_WIDTH * STATUS_SURFACE_HEIGHT],
         STATUS_SURFACE_WIDTH,
@@ -1280,6 +1281,7 @@ fn open_sized_viewer_window(
     title: &str,
     width: usize,
     height: usize,
+    install_menu: bool,
 ) -> Result<minifb::Window, Box<dyn Error>> {
     let mut window = minifb::Window::new(
         title,
@@ -1290,11 +1292,13 @@ fn open_sized_viewer_window(
             ..minifb::WindowOptions::default()
         },
     )?;
-    let mut display_menu = minifb::Menu::new("Display")?;
-    display_menu
-        .add_item("Match Host Aspect Ratio", MATCH_HOST_ASPECT_MENU_ID)
-        .build();
-    window.add_menu(&display_menu);
+    if install_menu {
+        let mut display_menu = minifb::Menu::new("Display")?;
+        display_menu
+            .add_item("Match Host Aspect Ratio", MATCH_HOST_ASPECT_MENU_ID)
+            .build();
+        window.add_menu(&display_menu);
+    }
     Ok(window)
 }
 
@@ -1432,6 +1436,7 @@ fn view_attempt(
                 "Ascry — physical console",
                 usize::from(header.width),
                 usize::from(header.height),
+                true,
             )?);
         }
         apply_decoded_update(&mut display_pixels, header.width, header.height, update)?;
@@ -1535,7 +1540,12 @@ fn view_attempt(
                 usize::from(header.width),
                 usize::from(header.height),
             );
-            let mut replacement = open_sized_viewer_window(&current_title, width, height)?;
+            // minifb installs macOS menus at application scope and does not remove
+            // them when this window is replaced. Reinstalling here duplicates the
+            // Display menu after every snap; other platforms keep menus per window.
+            let install_menu = !cfg!(target_os = "macos");
+            let mut replacement =
+                open_sized_viewer_window(&current_title, width, height, install_menu)?;
             replacement.set_position(position.0, position.1);
             *window = Some(replacement);
         }
