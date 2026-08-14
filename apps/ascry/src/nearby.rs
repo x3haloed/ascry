@@ -5,6 +5,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use mdns_sd::{DaemonEvent, ServiceDaemon, ServiceEvent, ServiceInfo};
+
+const SERVICE_TYPE: &str = "_ascry-pair._tcp.local.";
 const MAGIC: [u8; 4] = *b"ASND";
 const VERSION: u8 = 1;
 const DISCOVER: u8 = 1;
@@ -20,13 +23,14 @@ pub struct NearbyComputer {
 }
 
 pub struct Advertiser {
-    stop: Arc<AtomicBool>,
-    thread: Option<JoinHandle<()>>,
+    mdns: ServiceDaemon,
+    udp_stop: Arc<AtomicBool>,
+    udp_thread: Option<JoinHandle<()>>,
 }
 
 impl Advertiser {
     pub fn start(
-        bind_address: &str,
+        udp_bind_address: &str,
         device_name: &str,
         pairing_port: u16,
     ) -> Result<Self, Box<dyn Error>> {
@@ -34,34 +38,95 @@ impl Advertiser {
         if pairing_port == 0 {
             return Err("nearby pairing port must be nonzero".into());
         }
-        let socket = UdpSocket::bind(bind_address)?;
+
+        let mdns = ServiceDaemon::new()?;
+        let uniqueness = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)?
+            .as_nanos();
+        let instance_name = format!("ascry-{}-{uniqueness:x}", std::process::id());
+        let service = ServiceInfo::new(
+            SERVICE_TYPE,
+            &instance_name,
+            &format!("ascry-pair-{}.local.", std::process::id()),
+            (),
+            pairing_port,
+            &[("v", "1"), ("name", device_name)][..],
+        )?
+        .enable_addr_auto();
+        mdns.register(service)?;
+
+        let socket = UdpSocket::bind(udp_bind_address)?;
         socket.set_read_timeout(Some(Duration::from_millis(100)))?;
-        let stop = Arc::new(AtomicBool::new(false));
-        let thread_stop = Arc::clone(&stop);
+        let udp_stop = Arc::new(AtomicBool::new(false));
+        let thread_stop = Arc::clone(&udp_stop);
         let name = device_name.to_owned();
-        let thread = std::thread::Builder::new()
-            .name("ascry-nearby-advertiser".into())
-            .spawn(move || advertise(&socket, &name, pairing_port, &thread_stop))?;
+        let udp_thread = std::thread::Builder::new()
+            .name("ascry-nearby-udp-advertiser".into())
+            .spawn(move || advertise_udp(&socket, &name, pairing_port, &thread_stop))?;
         Ok(Self {
-            stop,
-            thread: Some(thread),
+            mdns,
+            udp_stop,
+            udp_thread: Some(udp_thread),
         })
     }
 }
 
 impl Drop for Advertiser {
     fn drop(&mut self) {
-        self.stop.store(true, Ordering::Release);
-        if let Some(thread) = self.thread.take() {
+        self.udp_stop.store(true, Ordering::Release);
+        if let Some(thread) = self.udp_thread.take() {
             let _ = thread.join();
         }
+        let _ = self.mdns.shutdown();
     }
 }
 
-pub fn discover(destination: &str, wait: Duration) -> Result<Vec<NearbyComputer>, Box<dyn Error>> {
-    if wait.is_zero() || wait > Duration::from_secs(10) {
-        return Err("nearby discovery wait must be between 1 millisecond and 10 seconds".into());
+pub fn discover(wait: Duration) -> Result<Vec<NearbyComputer>, Box<dyn Error>> {
+    validate_wait(wait)?;
+    let mdns = ServiceDaemon::new()?;
+    let monitor = mdns.monitor()?;
+    let receiver = mdns.browse(SERVICE_TYPE)?;
+    let deadline = Instant::now() + wait;
+    let mut found = Vec::new();
+    while let Some(remaining) = deadline.checked_duration_since(Instant::now()) {
+        let Ok(event) = receiver.recv_timeout(remaining) else {
+            break;
+        };
+        if let ServiceEvent::ServiceResolved(service) = event
+            && service.get_property_val_str("v") == Some("1")
+            && let Some(name) = service.get_property_val_str("name")
+            && validate_device_name(name).is_ok()
+            && let Some(address) = service.get_addresses_v4().into_iter().min()
+        {
+            let computer = NearbyComputer {
+                name: name.to_owned(),
+                pairing_address: SocketAddr::new(IpAddr::V4(address), service.get_port()),
+            };
+            if !found.iter().any(|existing: &NearbyComputer| {
+                existing.pairing_address == computer.pairing_address
+            }) {
+                found.push(computer);
+            }
+        }
     }
+    let _ = mdns.stop_browse(SERVICE_TYPE);
+    let _ = mdns.shutdown();
+    if found.is_empty() {
+        while let Ok(event) = monitor.try_recv() {
+            if let DaemonEvent::Error(error) = event {
+                return Err(format!("mDNS discovery daemon failed: {error}").into());
+            }
+        }
+    }
+    found.sort_by(|left, right| left.name.cmp(&right.name));
+    Ok(found)
+}
+
+pub fn discover_udp(
+    destination: &str,
+    wait: Duration,
+) -> Result<Vec<NearbyComputer>, Box<dyn Error>> {
+    validate_wait(wait)?;
     let destination = destination
         .to_socket_addrs()?
         .next()
@@ -105,7 +170,15 @@ pub fn discover(destination: &str, wait: Duration) -> Result<Vec<NearbyComputer>
     Ok(found)
 }
 
-fn advertise(socket: &UdpSocket, device_name: &str, pairing_port: u16, stop: &AtomicBool) {
+fn validate_wait(wait: Duration) -> Result<(), Box<dyn Error>> {
+    if wait.is_zero() || wait > Duration::from_secs(10) {
+        Err("nearby discovery wait must be between 1 millisecond and 10 seconds".into())
+    } else {
+        Ok(())
+    }
+}
+
+fn advertise_udp(socket: &UdpSocket, device_name: &str, pairing_port: u16, stop: &AtomicBool) {
     let mut buffer = [0_u8; 512];
     while !stop.load(Ordering::Acquire) {
         match socket.recv_from(&mut buffer) {
@@ -200,7 +273,7 @@ mod tests {
     use std::time::Duration;
 
     use super::{
-        Advertiser, discover, discovery_request, offer, read_discovery_request, read_offer,
+        Advertiser, discover_udp, discovery_request, offer, read_discovery_request, read_offer,
     };
 
     #[test]
@@ -219,12 +292,12 @@ mod tests {
     }
 
     #[test]
-    fn loopback_discovery_finds_only_an_active_pairing_advertiser() {
+    fn loopback_udp_discovery_finds_only_an_active_pairing_advertiser() {
         let reservation = UdpSocket::bind("127.0.0.1:0").unwrap();
         let address = reservation.local_addr().unwrap();
         drop(reservation);
         let advertiser = Advertiser::start(&address.to_string(), "Test Linux", 61234).unwrap();
-        let found = discover(&address.to_string(), Duration::from_millis(250)).unwrap();
+        let found = discover_udp(&address.to_string(), Duration::from_millis(250)).unwrap();
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].name, "Test Linux");
         assert_eq!(found[0].pairing_address.to_string(), "127.0.0.1:61234");

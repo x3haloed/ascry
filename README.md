@@ -310,10 +310,9 @@ ascry pair-host ~/.config/ascry/host.conf 0.0.0.0:4950 home-host:4949 "Home comp
 ```
 
 It prints one `ascry-pair-v1|...` invitation and waits for one connection for at
-most five minutes. During that window it also answers versioned UDP discovery
-requests on the pairing port; the response contains only the display name and
-pairing port, and derives the reachable address from the packet source. A
-nearby client can exercise that path with `ascry discover`.
+most five minutes. During that window it advertises `_ascry-pair._tcp` through
+standard local-network mDNS/DNS-SD. A nearby client can exercise the same browse
+path the graphical application will use with `ascry discover`.
 
 Transfer the complete invitation to the new device through
 an existing private channel, then run:

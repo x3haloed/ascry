@@ -261,15 +261,11 @@ fn main() {
             return;
         }
         Some(command) if command == std::ffi::OsStr::new("discover") => {
-            let destination = arguments
-                .next()
-                .and_then(|value| value.into_string().ok())
-                .unwrap_or_else(|| "255.255.255.255:4950".into());
             let wait_ms = arguments
                 .next()
                 .and_then(|value| value.to_str()?.parse().ok())
                 .unwrap_or(1_000);
-            match nearby::discover(&destination, std::time::Duration::from_millis(wait_ms)) {
+            match nearby::discover(std::time::Duration::from_millis(wait_ms)) {
                 Ok(computers) if computers.is_empty() => println!("nearby_status: none found"),
                 Ok(computers) => {
                     for computer in computers {
@@ -281,6 +277,32 @@ fn main() {
                 }
                 Err(error) => {
                     eprintln!("nearby discovery failed: {error}");
+                    std::process::exit(1);
+                }
+            }
+            return;
+        }
+        Some(command) if command == std::ffi::OsStr::new("discover-udp") => {
+            let Some(destination) = arguments.next().and_then(|value| value.into_string().ok())
+            else {
+                exit_with_usage("discover-udp requires DESTINATION [WAIT_MS]");
+            };
+            let wait_ms = arguments
+                .next()
+                .and_then(|value| value.to_str()?.parse().ok())
+                .unwrap_or(1_000);
+            match nearby::discover_udp(&destination, std::time::Duration::from_millis(wait_ms)) {
+                Ok(computers) if computers.is_empty() => println!("nearby_status: none found"),
+                Ok(computers) => {
+                    for computer in computers {
+                        println!(
+                            "nearby_computer: {} {}",
+                            computer.pairing_address, computer.name
+                        );
+                    }
+                }
+                Err(error) => {
+                    eprintln!("nearby UDP diagnostic failed: {error}");
                     std::process::exit(1);
                 }
             }

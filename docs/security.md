@@ -81,13 +81,20 @@ name, while the Noise handshake supplies the new client's long-lived public
 key. The host validates and atomically replaces `host.conf`, acknowledges only
 after that durable authorization exists, and reloads the installed host.
 
-Only while that one-shot listener is active, the host also answers versioned
-UDP nearby-discovery requests. Its unicast response discloses the user-visible
-device name and TCP pairing port to the requesting local-network peer. It does
-not contain the invitation secret, either static public key, authorization
-state, or routine host address. The client derives the candidate address from
-the UDP packet source. Discovery conveys presence, not authority; selecting a
-candidate must still complete an authenticated pairing flow.
+Only while that one-shot listener is active, the host advertises a versioned
+`_ascry-pair._tcp` service through standard local-network mDNS/DNS-SD. The
+record discloses its user-visible device name, local addresses, and TCP pairing
+port. It does not contain the invitation secret, either static public key,
+authorization state, or routine host address. Discovery conveys presence, not
+authority; selecting a candidate must still complete an authenticated pairing
+flow. A nonce-bound custom UDP probe remains available as a diagnostic, but is
+not the graphical application's primary discovery path because ordinary host
+firewalls may reject arbitrary inbound UDP while permitting mDNS.
+
+Each pairing window uses a unique DNS-SD instance label and carries the stable
+user-visible device name in a bounded TXT property. A crashed prior advertiser
+therefore cannot force a newly opened pairing window through stale-name conflict
+resolution before it becomes visible.
 
 The client does not persist its generated private identity or profile until it
 receives the encrypted acknowledgement. A wrong PSK may let the initiator send
