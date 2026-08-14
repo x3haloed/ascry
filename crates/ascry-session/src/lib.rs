@@ -121,6 +121,7 @@ pub struct SecureChannel<S> {
     send_nonce: u64,
     receive_nonce: u64,
     remote_static: [u8; 32],
+    handshake_hash: [u8; 32],
 }
 
 /// Sending half of an authenticated session. Exactly one task owns the
@@ -187,6 +188,13 @@ impl<S: Read + Write> SecureChannel<S> {
     #[must_use]
     pub const fn remote_static_key(&self) -> &[u8; 32] {
         &self.remote_static
+    }
+
+    /// Returns the transcript hash that both endpoints can render as a short
+    /// human-verifiable phrase before trusting a previously unknown peer.
+    #[must_use]
+    pub const fn handshake_hash(&self) -> &[u8; 32] {
+        &self.handshake_hash
     }
 
     /// Requires the peer to match a previously authorized static key.
@@ -434,6 +442,7 @@ fn establish_with_builder<S: Read + Write>(
     let remote_static = key_array(handshake.get_remote_static().ok_or(
         SessionError::InvalidIdentity("peer did not provide a static key"),
     )?)?;
+    let handshake_hash = key_array(handshake.get_handshake_hash())?;
     let transport = Arc::new(handshake.into_stateless_transport_mode()?);
     Ok(SecureChannel {
         stream,
@@ -441,6 +450,7 @@ fn establish_with_builder<S: Read + Write>(
         send_nonce: 0,
         receive_nonce: 0,
         remote_static,
+        handshake_hash,
     })
 }
 
@@ -512,19 +522,22 @@ mod tests {
         let server = thread::spawn(move || {
             let (stream, _) = listener.accept().unwrap();
             let mut channel = SecureChannel::accept(stream, &server_identity).unwrap();
+            let handshake_hash = *channel.handshake_hash();
             channel
                 .require_remote_any(&[unrelated_client, expected_client])
                 .unwrap();
             assert_eq!(channel.receive().unwrap(), server_payload);
             channel.send(b"accepted").unwrap();
+            handshake_hash
         });
 
         let stream = TcpStream::connect(address).unwrap();
         let mut channel = SecureChannel::connect(stream, &client_identity).unwrap();
+        let handshake_hash = *channel.handshake_hash();
         channel.require_remote(&expected_server).unwrap();
         channel.send(&expected_payload).unwrap();
         assert_eq!(channel.receive().unwrap(), b"accepted");
-        server.join().unwrap();
+        assert_eq!(server.join().unwrap(), handshake_hash);
     }
 
     #[test]

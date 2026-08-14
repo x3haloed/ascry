@@ -96,6 +96,15 @@ user-visible device name in a bounded TXT property. A crashed prior advertiser
 therefore cannot force a newly opened pairing window through stale-name conflict
 resolution before it becomes visible.
 
+Nearby selection establishes an ordinary Noise XX channel whose static keys
+are not trusted yet. Both endpoints map 21 bits of the complete Noise handshake
+hash to the same three-word phrase. The owner compares that phrase and approves
+on the host; a mismatched phrase exposes an active intermediary. The host does
+not add the client key until approval, and the client does not persist its
+identity, pinned host key, or profile until it receives the encrypted
+post-authorization acknowledgement. Rejecting the prompt sends an encrypted
+rejection and leaves both authorization stores unchanged.
+
 The client does not persist its generated private identity or profile until it
 receives the encrypted acknowledgement. A wrong PSK may let the initiator send
 the final Noise handshake record, but the responder rejects it and cannot send

@@ -10,6 +10,11 @@ const REQUEST_MAGIC: [u8; 4] = *b"ASPR";
 const VERSION: u8 = 1;
 const REQUEST_TYPE: u8 = 1;
 const ACK_TYPE: u8 = 2;
+const DETAILS_TYPE: u8 = 3;
+const REJECT_TYPE: u8 = 4;
+const MODE_MAGIC: [u8; 4] = *b"ASPM";
+const INVITATION_MODE: u8 = 1;
+const NEARBY_MODE: u8 = 2;
 const INVITATION_LIFETIME: Duration = Duration::from_secs(5 * 60);
 
 struct Invitation {
@@ -49,9 +54,42 @@ pub fn host(
     listener.set_nonblocking(true)?;
     let (stream, peer) = accept_before(&listener, Instant::now() + INVITATION_LIFETIME)?;
     stream.set_nodelay(true)?;
-    let mut channel = SecureChannel::accept_pairing(stream, &identity, &secret)?;
+    match read_mode(&stream)? {
+        INVITATION_MODE => {
+            let channel = SecureChannel::accept_pairing(stream, &identity, &secret)?;
+            authorize(config_path, channel, peer, None)
+        }
+        NEARBY_MODE => {
+            let channel = SecureChannel::accept(stream, &identity)?;
+            authorize(config_path, channel, peer, Some(host_address))
+        }
+        _ => Err("unsupported pairing mode".into()),
+    }
+}
+
+fn authorize(
+    config_path: &Path,
+    mut channel: SecureChannel<TcpStream>,
+    peer: SocketAddr,
+    nearby_host_address: Option<&str>,
+) -> Result<(), Box<dyn Error>> {
     let request = channel.receive()?;
     let name = read_request(&request)?;
+    if let Some(host_address) = nearby_host_address {
+        channel.send(&details(host_address)?)?;
+        println!("pairing_request: allow '{name}' from {peer}?");
+        println!(
+            "pairing_verification: {}",
+            verification_phrase(channel.handshake_hash())
+        );
+        println!("pairing_action: compare the words on both computers, then type 'allow'");
+        let mut decision = String::new();
+        std::io::stdin().read_line(&mut decision)?;
+        if decision.trim() != "allow" {
+            channel.send(&rejection())?;
+            return Err("nearby pairing was not allowed".into());
+        }
+    }
     crate::host_config::authorize_client(config_path, &name, channel.remote_static_key())?;
     channel.send(&acknowledgement())?;
     println!("pairing_status: authorized '{name}' from {peer}");
@@ -91,6 +129,7 @@ pub fn client(config_path: &Path, device_name: &str, encoded: &str) -> Result<()
     let identity = ascry_session::generate_identity()?;
     let stream = crate::network::connect(&invitation.pairing_address)?;
     stream.set_nodelay(true)?;
+    write_mode(&stream, INVITATION_MODE)?;
     let mut channel = SecureChannel::connect_pairing(stream, &identity, &invitation.secret)?;
     channel.require_remote(&invitation.host_key)?;
     channel.send(&request(device_name)?)?;
@@ -99,6 +138,42 @@ pub fn client(config_path: &Path, device_name: &str, encoded: &str) -> Result<()
         config_path,
         &invitation.host_key,
         &invitation.host_address,
+        &identity,
+    )?;
+    println!("pairing_status: paired profile {}", config_path.display());
+    println!(
+        "client_public_key: {}",
+        crate::identity::encode_key(identity.public_key())
+    );
+    Ok(())
+}
+
+pub fn client_nearby(
+    config_path: &Path,
+    device_name: &str,
+    pairing_address: &str,
+) -> Result<(), Box<dyn Error>> {
+    if config_path.exists() {
+        return Err(format!("client profile already exists: {}", config_path.display()).into());
+    }
+    validate_address(pairing_address)?;
+    let identity = ascry_session::generate_identity()?;
+    let stream = crate::network::connect(pairing_address)?;
+    stream.set_nodelay(true)?;
+    write_mode(&stream, NEARBY_MODE)?;
+    let mut channel = SecureChannel::connect(stream, &identity)?;
+    channel.send(&request(device_name)?)?;
+    let host_address = read_details(&channel.receive()?)?;
+    println!(
+        "pairing_verification: {}",
+        verification_phrase(channel.handshake_hash())
+    );
+    println!("pairing_status: waiting for approval on the other computer");
+    read_acknowledgement(&channel.receive()?)?;
+    crate::client_config::create_with_identity(
+        config_path,
+        channel.remote_static_key(),
+        &host_address,
         &identity,
     )?;
     println!("pairing_status: paired profile {}", config_path.display());
@@ -167,12 +242,92 @@ fn acknowledgement() -> [u8; 7] {
     [b'A', b'S', b'P', b'R', VERSION, ACK_TYPE, 0]
 }
 
+fn rejection() -> [u8; 7] {
+    [b'A', b'S', b'P', b'R', VERSION, REJECT_TYPE, 0]
+}
+
 fn read_acknowledgement(message: &[u8]) -> Result<(), Box<dyn Error>> {
     if message == acknowledgement() {
         Ok(())
+    } else if message == rejection() {
+        Err("the other computer did not allow pairing".into())
     } else {
         Err("host did not acknowledge pairing".into())
     }
+}
+
+fn details(address: &str) -> Result<Vec<u8>, Box<dyn Error>> {
+    validate_address(address)?;
+    let bytes = address.as_bytes();
+    let length = u16::try_from(bytes.len())?;
+    let mut message = Vec::with_capacity(8 + bytes.len());
+    message.extend_from_slice(&REQUEST_MAGIC);
+    message.extend_from_slice(&[VERSION, DETAILS_TYPE]);
+    message.extend_from_slice(&length.to_be_bytes());
+    message.extend_from_slice(bytes);
+    Ok(message)
+}
+
+fn read_details(message: &[u8]) -> Result<String, Box<dyn Error>> {
+    if message.len() < 8
+        || message[..4] != REQUEST_MAGIC
+        || message[4] != VERSION
+        || message[5] != DETAILS_TYPE
+        || usize::from(u16::from_be_bytes([message[6], message[7]])) != message.len() - 8
+    {
+        return Err("invalid nearby pairing details".into());
+    }
+    let address = std::str::from_utf8(&message[8..])?;
+    validate_address(address)?;
+    Ok(address.to_owned())
+}
+
+fn write_mode(mut stream: &TcpStream, mode: u8) -> Result<(), Box<dyn Error>> {
+    use std::io::Write as _;
+    stream.write_all(&[
+        MODE_MAGIC[0],
+        MODE_MAGIC[1],
+        MODE_MAGIC[2],
+        MODE_MAGIC[3],
+        mode,
+    ])?;
+    stream.flush()?;
+    Ok(())
+}
+
+fn read_mode(mut stream: &TcpStream) -> Result<u8, Box<dyn Error>> {
+    use std::io::Read as _;
+    let mut message = [0_u8; 5];
+    stream.read_exact(&mut message)?;
+    if message[..4] != MODE_MAGIC {
+        return Err("invalid pairing mode preamble".into());
+    }
+    Ok(message[4])
+}
+
+fn verification_phrase(hash: &[u8; 32]) -> String {
+    const WORDS: [&str; 128] = [
+        "amber", "apple", "arch", "atlas", "birch", "bloom", "brook", "cedar", "cliff", "cloud",
+        "coral", "cove", "dawn", "delta", "dune", "ember", "fern", "field", "flint", "forest",
+        "frost", "garden", "glade", "harbor", "hazel", "hill", "island", "jade", "lake", "leaf",
+        "maple", "meadow", "mesa", "mist", "moon", "moss", "north", "ocean", "olive", "orchard",
+        "pearl", "pine", "plain", "pond", "rain", "reef", "ridge", "river", "rose", "sand",
+        "shore", "sky", "snow", "south", "stone", "sunset", "thistle", "timber", "vale", "violet",
+        "willow", "wind", "wood", "zephyr", "acorn", "alpine", "anchor", "aspen", "autumn",
+        "badger", "bay", "beach", "berry", "bird", "breeze", "bridge", "canyon", "cherry", "comet",
+        "creek", "crystal", "eagle", "earth", "elm", "falcon", "feather", "flame", "fox", "galaxy",
+        "grove", "hawk", "heather", "horizon", "iris", "juniper", "lagoon", "lark", "lavender",
+        "lemon", "lily", "lotus", "marine", "morning", "oak", "opal", "orbit", "pebble", "plume",
+        "prairie", "quartz", "raven", "robin", "sage", "shell", "silver", "sparrow", "spring",
+        "star", "storm", "summit", "thunder", "tide", "trail", "tulip", "valley", "wave", "west",
+        "wing",
+    ];
+    let indexes = [
+        usize::from(hash[0] & 0x7f),
+        usize::from((hash[0] >> 7) | ((hash[1] & 0x3f) << 1)),
+        usize::from((hash[1] >> 6) | ((hash[2] & 0x1f) << 2)),
+    ];
+    indexes.map(|index| WORDS[index]).join(" · ")
 }
 
 fn validate_address(address: &str) -> Result<(), Box<dyn Error>> {
@@ -196,7 +351,9 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use super::{
-        Invitation, accept_before, encode_invitation, parse_invitation, read_request, request,
+        Invitation, NEARBY_MODE, accept_before, acknowledgement, client_nearby, details,
+        encode_invitation, parse_invitation, read_details, read_mode, read_request, rejection,
+        request, verification_phrase,
     };
 
     #[test]
@@ -216,6 +373,11 @@ mod tests {
         );
         assert!(request("bad name").is_err());
         assert!(parse_invitation("ascry-pair-v1|missing").is_err());
+        assert_eq!(
+            read_details(&details("home.example:4949").unwrap()).unwrap(),
+            "home.example:4949"
+        );
+        assert_eq!(verification_phrase(&[0_u8; 32]), "amber · amber · amber");
     }
 
     #[test]
@@ -236,5 +398,47 @@ mod tests {
         client.read_exact(&mut byte).unwrap();
         assert_eq!(byte, [0x5a]);
         server.join().unwrap();
+    }
+
+    #[test]
+    fn nearby_client_persists_trust_only_after_encrypted_approval() {
+        let directory = std::env::temp_dir().join(format!(
+            "ascry-nearby-persistence-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&directory).unwrap();
+        let rejected_profile = directory.join("rejected/client.conf");
+        let accepted_profile = directory.join("accepted/client.conf");
+        let host_identity = ascry_session::generate_identity().unwrap();
+        let expected_host = *host_identity.public_key();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = thread::spawn(move || {
+            for decision in [rejection(), acknowledgement()] {
+                let (stream, _) = listener.accept().unwrap();
+                assert_eq!(read_mode(&stream).unwrap(), NEARBY_MODE);
+                let mut channel =
+                    ascry_session::SecureChannel::accept(stream, &host_identity).unwrap();
+                assert_eq!(
+                    read_request(&channel.receive().unwrap()).unwrap(),
+                    "test-mac"
+                );
+                channel.send(&details("127.0.0.1:4949").unwrap()).unwrap();
+                channel.send(&decision).unwrap();
+            }
+        });
+
+        assert!(client_nearby(&rejected_profile, "test-mac", &address.to_string()).is_err());
+        assert!(!rejected_profile.exists());
+        client_nearby(&accepted_profile, "test-mac", &address.to_string()).unwrap();
+        let profile = crate::client_config::load(&accepted_profile).unwrap();
+        assert_eq!(profile.expected_host, expected_host);
+        assert_eq!(profile.address, "127.0.0.1:4949");
+        server.join().unwrap();
+        std::fs::remove_dir_all(directory).unwrap();
     }
 }

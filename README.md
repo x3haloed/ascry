@@ -314,6 +314,16 @@ most five minutes. During that window it advertises `_ascry-pair._tcp` through
 standard local-network mDNS/DNS-SD. A nearby client can exercise the same browse
 path the graphical application will use with `ascry discover`.
 
+Selecting a discovered computer establishes an encrypted but not-yet-trusted
+Noise XX channel. Both computers derive the same three-word verification phrase
+from that exact handshake. After comparing the words, approve only on the host;
+the client waits without requiring a code to be copied or typed. The diagnostic
+CLI exposes this flow as:
+
+```sh
+ascry pair-nearby ~/.config/ascry/home/client.conf travel-laptop HOST:4950
+```
+
 Transfer the complete invitation to the new device through
 an existing private channel, then run:
 

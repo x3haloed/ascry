@@ -327,6 +327,26 @@ fn main() {
             }
             return;
         }
+        Some(command) if command == std::ffi::OsStr::new("pair-nearby") => {
+            let Some(config_path) = arguments.next() else {
+                exit_with_usage("pair-nearby requires CLIENT_CONFIG DEVICE_NAME PAIR_ADDRESS");
+            };
+            let Some(device_name) = arguments.next().and_then(|value| value.into_string().ok())
+            else {
+                exit_with_usage("pair-nearby requires a device name");
+            };
+            let Some(pairing_address) = arguments.next().and_then(|value| value.into_string().ok())
+            else {
+                exit_with_usage("pair-nearby requires a pairing address");
+            };
+            if let Err(error) =
+                pairing::client_nearby(Path::new(&config_path), &device_name, &pairing_address)
+            {
+                eprintln!("nearby pairing failed: {error}");
+                std::process::exit(1);
+            }
+            return;
+        }
         Some(command) if command == std::ffi::OsStr::new("host-revoke") => {
             let Some(config_path) = arguments.next() else {
                 exit_with_usage("host-revoke requires HOST_CONFIG DEVICE_NAME");
