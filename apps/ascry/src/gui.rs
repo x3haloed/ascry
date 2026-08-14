@@ -124,8 +124,11 @@ impl AscryApp {
 
     #[cfg(target_os = "macos")]
     fn start_configured_host(&self) {
+        let installed_host =
+            home_dir().join("Applications/Ascry Host.app/Contents/MacOS/ascry-host");
         let config = self.root.join("host.conf");
-        if !config.exists()
+        if (!is_macos_host_agent() && installed_host.exists())
+            || !config.exists()
             || !ascry_capture::permission_granted()
             || !ascry_input::establish_permission_context()
         {
@@ -300,6 +303,17 @@ impl AscryApp {
 
     fn begin_host_setup(&mut self, context: &egui::Context) {
         let _ = std::fs::write(self.root.join("host-setup-pending"), b"");
+        #[cfg(target_os = "macos")]
+        if !is_macos_host_agent() {
+            if let Err(error) = crate::service::launch_macos_host_setup() {
+                self.screen = Screen::Problem {
+                    title: "Couldn’t prepare this Mac".into(),
+                    detail: error.to_string(),
+                };
+                return;
+            }
+            std::process::exit(0);
+        }
         self.screen = Screen::HostReadiness {
             capture_requested: false,
             input_requested: false,
@@ -347,6 +361,16 @@ impl AscryApp {
             }
         }
     }
+}
+
+#[cfg(target_os = "macos")]
+fn is_macos_host_agent() -> bool {
+    std::env::current_exe()
+        .ok()
+        .and_then(|path| path.file_name().map(std::borrow::ToOwned::to_owned))
+        .and_then(|name| name.to_str().map(str::to_owned))
+        .as_deref()
+        == Some("ascry-host")
 }
 
 impl eframe::App for AscryApp {

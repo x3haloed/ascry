@@ -79,6 +79,11 @@ Choosing **Allow access to this Mac** installs and starts the per-user host
 automatically; a separate terminal installation is not required. On macOS,
 Ascry verifies Screen Recording and Accessibility permission first and does not
 claim the computer is ready to leave until both viewing and control are allowed.
+The permission-bearing component is installed once as
+`~/Applications/Ascry Host.app`. Routine updates to the ordinary Ascry app do
+not replace that host agent, so its macOS privacy identity remains stable. Host
+agent updates are deliberately separate because changing that unsigned binary
+can require the owner to approve Screen Recording and Remote Control again.
 
 The current prototype streams independently decodable QOI frames over a
 versioned, receiver-paced protocol inside a mutually identified Noise XX

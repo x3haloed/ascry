@@ -26,7 +26,21 @@ mod windows_h264;
 )]
 fn main() {
     let mut arguments = std::env::args_os();
-    let _executable = arguments.next();
+    let executable = arguments.next();
+    #[cfg(target_os = "macos")]
+    if arguments.len() == 0
+        && executable
+            .as_deref()
+            .and_then(|path| Path::new(path).file_name())
+            .and_then(|name| name.to_str())
+            == Some("ascry-host")
+    {
+        if let Err(error) = run_macos_host_agent() {
+            eprintln!("host agent stopped: {error}");
+            std::process::exit(1);
+        }
+        return;
+    }
     match arguments.next().as_deref() {
         None => {
             if let Err(error) = gui::run() {
@@ -931,6 +945,21 @@ fn main() {
             std::process::exit(2);
         }
     }
+}
+
+#[cfg(target_os = "macos")]
+fn run_macos_host_agent() -> Result<(), Box<dyn std::error::Error>> {
+    let home = std::env::var_os("HOME").ok_or("HOME is not available")?;
+    let root = Path::new(&home).join("Library/Application Support/Ascry");
+    let config = root.join("host.conf");
+    if !config.exists() {
+        return Err("Ascry Host has not been prepared yet".into());
+    }
+    if !ascry_capture::permission_granted() || !ascry_input::establish_permission_context() {
+        return Err("Ascry Host needs Screen Recording and Remote Control permission".into());
+    }
+    std::fs::write(root.join("host-agent.pid"), std::process::id().to_string())?;
+    serve_config(&config)
 }
 
 pub(crate) fn serve_config(config_path: &Path) -> Result<(), Box<dyn std::error::Error>> {

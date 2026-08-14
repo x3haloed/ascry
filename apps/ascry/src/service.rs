@@ -187,17 +187,7 @@ fn validate_installed_host() -> Result<(), Box<dyn Error>> {
     )?;
     #[cfg(target_os = "macos")]
     {
-        let uid = Command::new("id").arg("-u").output()?;
-        if !uid.status.success() {
-            return Err("could not determine the current macOS user id".into());
-        }
-        let uid = String::from_utf8(uid.stdout)?;
-        let uid = uid.trim();
-        let target = format!("gui/{uid}/com.ascry.host");
-        run_checked(
-            Command::new("launchctl").args(["print", &target]),
-            "find a loaded launchd host; run install-host and activate the service first",
-        )?;
+        let _ = running_macos_host_agent()?;
     }
     #[cfg(target_os = "windows")]
     run_checked(
@@ -216,24 +206,17 @@ fn restart_installed_host() -> Result<(), Box<dyn Error>> {
     )?;
     #[cfg(target_os = "macos")]
     {
-        let uid = Command::new("id").arg("-u").output()?;
-        if !uid.status.success() {
-            return Err("could not determine the current macOS user id".into());
-        }
-        let uid = String::from_utf8(uid.stdout)?;
-        let uid = uid.trim();
-        let target = format!("gui/{uid}/com.ascry.host");
-        let _ = Command::new("launchctl")
-            .args(["bootout", &target])
-            .output();
         let home = PathBuf::from(std::env::var_os("HOME").ok_or("HOME is not available")?);
-        let service = home.join("Library/LaunchAgents/com.ascry.host.plist");
+        if let Ok(pid) = running_macos_host_agent() {
+            run_checked(
+                Command::new("kill").args(["-TERM", &pid.to_string()]),
+                "stop the running macOS host agent",
+            )?;
+        }
+        let app = home.join("Applications/Ascry Host.app");
         run_checked(
-            Command::new("launchctl")
-                .arg("bootstrap")
-                .arg(format!("gui/{uid}"))
-                .arg(&service),
-            "bootstrap the launchd host",
+            Command::new("/usr/bin/open").arg("-n").arg(&app),
+            "start the macOS host agent",
         )?;
     }
     #[cfg(target_os = "windows")]
@@ -242,6 +225,25 @@ fn restart_installed_host() -> Result<(), Box<dyn Error>> {
         start_windows_host()?;
     }
     Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn running_macos_host_agent() -> Result<u32, Box<dyn Error>> {
+    let home = PathBuf::from(std::env::var_os("HOME").ok_or("HOME is not available")?);
+    let root = home.join("Library/Application Support/Ascry");
+    let pid: u32 = fs::read_to_string(root.join("host-agent.pid"))?
+        .trim()
+        .parse()?;
+    let executable = home.join("Applications/Ascry Host.app/Contents/MacOS/ascry-host");
+    let output = Command::new("ps")
+        .args(["-p", &pid.to_string(), "-o", "command="])
+        .output()?;
+    if !output.status.success()
+        || String::from_utf8(output.stdout)?.trim() != executable.as_os_str()
+    {
+        return Err("the recorded macOS host agent is not running".into());
+    }
+    Ok(pid)
 }
 
 pub fn prepare_host(config_path: &Path) -> Result<(), Box<dyn Error>> {
@@ -291,6 +293,40 @@ pub fn prepare_host(config_path: &Path) -> Result<(), Box<dyn Error>> {
         }
     }
     restart_installed_host()
+}
+
+#[cfg(target_os = "macos")]
+pub fn launch_macos_host_setup() -> Result<(), Box<dyn Error>> {
+    let executable = std::env::current_exe()?.canonicalize()?;
+    if executable.file_name().and_then(|name| name.to_str()) == Some("ascry-host") {
+        return Ok(());
+    }
+    let app = macos_app_bundle(&executable)?;
+    let bundled_host = app.join("Contents/Resources/Ascry Host.app");
+    if !bundled_host.exists() {
+        return Err("this Ascry build does not contain the macOS host agent".into());
+    }
+    let home = PathBuf::from(std::env::var_os("HOME").ok_or("HOME is not available")?);
+    let installed_host = home.join("Applications/Ascry Host.app");
+    if !installed_host.exists() {
+        if let Some(parent) = installed_host.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        run_checked(
+            Command::new("/usr/bin/ditto")
+                .arg(&bundled_host)
+                .arg(&installed_host),
+            "install the stable macOS host agent",
+        )?;
+    }
+    run_checked(
+        Command::new("/usr/bin/open")
+            .arg("-n")
+            .arg(&installed_host)
+            .args(["--args", "gui"]),
+        "open Ascry Host permission setup",
+    )?;
+    Ok(())
 }
 
 pub fn reload_host_authorization() -> Result<(), Box<dyn Error>> {
