@@ -223,24 +223,17 @@ fn restart_installed_host() -> Result<(), Box<dyn Error>> {
         let uid = String::from_utf8(uid.stdout)?;
         let uid = uid.trim();
         let target = format!("gui/{uid}/com.ascry.host");
-        if !Command::new("launchctl")
-            .args(["print", &target])
-            .status()?
-            .success()
-        {
-            let home = PathBuf::from(std::env::var_os("HOME").ok_or("HOME is not available")?);
-            let service = home.join("Library/LaunchAgents/com.ascry.host.plist");
-            run_checked(
-                Command::new("launchctl")
-                    .arg("bootstrap")
-                    .arg(format!("gui/{uid}"))
-                    .arg(&service),
-                "bootstrap the launchd host",
-            )?;
-        }
+        let _ = Command::new("launchctl")
+            .args(["bootout", &target])
+            .output();
+        let home = PathBuf::from(std::env::var_os("HOME").ok_or("HOME is not available")?);
+        let service = home.join("Library/LaunchAgents/com.ascry.host.plist");
         run_checked(
-            Command::new("launchctl").args(["kickstart", "-k", &target]),
-            "restart the launchd host",
+            Command::new("launchctl")
+                .arg("bootstrap")
+                .arg(format!("gui/{uid}"))
+                .arg(&service),
+            "bootstrap the launchd host",
         )?;
     }
     #[cfg(target_os = "windows")]
@@ -271,12 +264,7 @@ pub fn prepare_host(config_path: &Path) -> Result<(), Box<dyn Error>> {
     }
     #[cfg(target_os = "macos")]
     {
-        let home = PathBuf::from(std::env::var_os("HOME").ok_or("HOME is not available")?);
-        let binary = home.join("Library/Application Support/Ascry/ascry");
-        let service = home.join("Library/LaunchAgents/com.ascry.host.plist");
-        if !binary.exists() || !service.exists() {
-            install(config_path)?;
-        }
+        install(config_path)?;
     }
     #[cfg(target_os = "windows")]
     {
@@ -446,7 +434,7 @@ pub fn install(config_path: &Path) -> Result<(), Box<dyn Error>> {
 
         #[cfg(target_os = "macos")]
         let (binary_path, service_path, service_contents, activation) = {
-            let binary = home.join("Library/Application Support/Ascry/ascry");
+            let binary = source_binary.clone();
             let service = home.join("Library/LaunchAgents/com.ascry.host.plist");
             let contents = render_launchd(&binary, &config_path)?;
             (
@@ -480,17 +468,7 @@ pub fn install(config_path: &Path) -> Result<(), Box<dyn Error>> {
         };
 
         install_or_update_host_binary(&source_binary, &binary_path)?;
-        if service_path.exists() {
-            if fs::read(&service_path)? != service_contents.as_bytes() {
-                return Err(format!(
-                    "a different Ascry service definition already exists at {}; no file was overwritten",
-                    service_path.display()
-                )
-                .into());
-            }
-        } else {
-            write_new_file(&service_path, service_contents.as_bytes())?;
-        }
+        write_or_update_file(&service_path, service_contents.as_bytes())?;
         println!("installed_binary: {}", binary_path.display());
         println!("installed_service: {}", service_path.display());
         println!("{activation}");
@@ -554,6 +532,32 @@ fn write_new_file(path: &Path, contents: &[u8]) -> Result<(), Box<dyn Error>> {
     let mut file = options.open(path)?;
     file.write_all(contents)?;
     file.flush()?;
+    Ok(())
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+fn write_or_update_file(path: &Path, contents: &[u8]) -> Result<(), Box<dyn Error>> {
+    if !path.exists() {
+        return write_new_file(path, contents);
+    }
+    if fs::read(path)? == contents {
+        return Ok(());
+    }
+    let nonce = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)?
+        .as_nanos();
+    let staged = path.with_file_name(format!(
+        ".{}.update-{}-{nonce}",
+        path.file_name()
+            .and_then(|name| name.to_str())
+            .ok_or("service definition has no UTF-8 file name")?,
+        std::process::id()
+    ));
+    write_new_file(&staged, contents)?;
+    if let Err(error) = replace_atomically(&staged, path) {
+        let _ = fs::remove_file(staged);
+        return Err(error);
+    }
     Ok(())
 }
 
