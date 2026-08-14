@@ -1771,6 +1771,19 @@ fn send_window_input(
         *previous_keys = current_keys;
         return Ok(());
     }
+    let missing_releases: Vec<_> = previous_keys.difference(&current_keys).copied().collect();
+    for key in missing_releases {
+        if let Some(usage) = key_to_hid_usage(key) {
+            send_input(
+                channel,
+                InputEvent::Key {
+                    usage,
+                    pressed: false,
+                },
+            )?;
+        }
+        previous_keys.remove(&key);
+    }
     let missing_modifier_presses: Vec<_> = current_keys
         .difference(previous_keys)
         .copied()
@@ -1806,20 +1819,23 @@ fn send_window_input(
             }
         }
     }
-    let missing_releases: Vec<_> = previous_keys.difference(&current_keys).copied().collect();
-    for key in missing_releases {
-        if let Some(usage) = key_to_hid_usage(key) {
+    if let Some((x, y)) = window.get_mouse_pos(MouseMode::Discard) {
+        let (window_width, window_height) = window.get_size();
+        let pointer = (
+            normalize_pointer(x, window_width, frame_width),
+            normalize_pointer(y, window_height, frame_height),
+        );
+        if *previous_pointer != Some(pointer) {
             send_input(
                 channel,
-                InputEvent::Key {
-                    usage,
-                    pressed: false,
+                InputEvent::PointerMove {
+                    x: pointer.0,
+                    y: pointer.1,
                 },
             )?;
+            *previous_pointer = Some(pointer);
         }
-        previous_keys.remove(&key);
     }
-
     let buttons = [
         (MouseButton::Left, PointerButton::Left),
         (MouseButton::Middle, PointerButton::Middle),
@@ -1836,24 +1852,6 @@ fn send_window_input(
                 },
             )?;
             previous_buttons[index] = pressed;
-        }
-    }
-
-    if let Some((x, y)) = window.get_mouse_pos(MouseMode::Discard) {
-        let (window_width, window_height) = window.get_size();
-        let pointer = (
-            normalize_pointer(x, window_width, frame_width),
-            normalize_pointer(y, window_height, frame_height),
-        );
-        if *previous_pointer != Some(pointer) {
-            send_input(
-                channel,
-                InputEvent::PointerMove {
-                    x: pointer.0,
-                    y: pointer.1,
-                },
-            )?;
-            *previous_pointer = Some(pointer);
         }
     }
     if let Some((horizontal, vertical)) = window.get_scroll_wheel() {
