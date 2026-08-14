@@ -1419,24 +1419,23 @@ fn view_attempt(
             usize::from(header.height),
         )?;
         let is_active = active_window.is_active();
-        if is_active {
-            send_window_input(
-                &mut channel,
-                active_window,
-                header.width,
-                header.height,
-                &mut previous_keys,
-                &mut previous_buttons,
-                &mut previous_pointer,
-                &mut paste_chord_active,
-            )?;
-        } else if was_active {
+        if !is_active && was_active {
             send_input(&mut channel, InputEvent::ReleaseAll)?;
             previous_keys.clear();
             previous_buttons.fill(false);
             previous_pointer = None;
             paste_chord_active = false;
         }
+        send_window_input(
+            &mut channel,
+            active_window,
+            header.width,
+            header.height,
+            &mut previous_keys,
+            &mut previous_buttons,
+            &mut previous_pointer,
+            &mut paste_chord_active,
+        )?;
         was_active = is_active;
 
         let request_to_render = requested_at.elapsed();
@@ -1628,7 +1627,7 @@ fn send_window_input(
         }
     }
 
-    if let Some((x, y)) = window.get_mouse_pos(MouseMode::Clamp) {
+    if let Some((x, y)) = window.get_mouse_pos(MouseMode::Discard) {
         let (window_width, window_height) = window.get_size();
         let pointer = (
             normalize_pointer(x, window_width, frame_width),

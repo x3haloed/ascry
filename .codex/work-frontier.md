@@ -50,6 +50,9 @@ A person can use Ascry to access and manage their own computers from elsewhereâ€
 - **Invariant:** When Ascry can safely determine or attempt the next setup action, it does so before asking the user to interpret instructions; recovery guidance is disclosed only where the attempted path cannot continue.
   **Evidence:** In direct UX evaluation, immediate nearby discovery followed by a single contextual invitation fallback made the pairing order feel causally obvious, while up-front instructions made the same steps feel out of order and more cognitively taxing.
 
+- **Invariant:** Remote input is confined to deliberate interaction with the viewer; an unfocused viewer does not consume or forward local pointer or keyboard input.
+  **Evidence:** In live Mac-to-Linux use through a nested NoMachine session, the project owner confirmed both working mouse and keyboard control and identified non-consumption while unfocused as crucial.
+
 ## Prediction errors
 
 <!--
