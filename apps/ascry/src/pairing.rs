@@ -23,6 +23,7 @@ pub fn host(
     config_path: &Path,
     pairing_address: &str,
     host_address: &str,
+    device_name: &str,
 ) -> Result<(), Box<dyn Error>> {
     validate_address(pairing_address)?;
     validate_address(host_address)?;
@@ -37,7 +38,13 @@ pub fn host(
         secret,
     };
     let listener = TcpListener::bind(pairing_address)?;
+    let _advertiser = crate::nearby::Advertiser::start(
+        pairing_address,
+        device_name,
+        listener.local_addr()?.port(),
+    )?;
     println!("pairing_invitation: {}", encode_invitation(&invitation));
+    println!("pairing_nearby: advertising '{device_name}' while this invitation is active");
     println!("pairing_status: waiting up to five minutes for one device");
     listener.set_nonblocking(true)?;
     let (stream, peer) = accept_before(&listener, Instant::now() + INVITATION_LIFETIME)?;

@@ -10,6 +10,7 @@ mod diagnostics;
 mod hardware;
 mod host_config;
 mod identity;
+mod nearby;
 mod network;
 mod pairing;
 mod service;
@@ -243,10 +244,45 @@ fn main() {
             else {
                 exit_with_usage("pair-host requires the routine host address");
             };
-            if let Err(error) = pairing::host(Path::new(&config_path), &pair_address, &host_address)
-            {
+            let device_name = arguments
+                .next()
+                .and_then(|value| value.into_string().ok())
+                .or_else(local_device_name)
+                .unwrap_or_else(|| "This computer".into());
+            if let Err(error) = pairing::host(
+                Path::new(&config_path),
+                &pair_address,
+                &host_address,
+                &device_name,
+            ) {
                 eprintln!("pairing host failed: {error}");
                 std::process::exit(1);
+            }
+            return;
+        }
+        Some(command) if command == std::ffi::OsStr::new("discover") => {
+            let destination = arguments
+                .next()
+                .and_then(|value| value.into_string().ok())
+                .unwrap_or_else(|| "255.255.255.255:4950".into());
+            let wait_ms = arguments
+                .next()
+                .and_then(|value| value.to_str()?.parse().ok())
+                .unwrap_or(1_000);
+            match nearby::discover(&destination, std::time::Duration::from_millis(wait_ms)) {
+                Ok(computers) if computers.is_empty() => println!("nearby_status: none found"),
+                Ok(computers) => {
+                    for computer in computers {
+                        println!(
+                            "nearby_computer: {} {}",
+                            computer.pairing_address, computer.name
+                        );
+                    }
+                }
+                Err(error) => {
+                    eprintln!("nearby discovery failed: {error}");
+                    std::process::exit(1);
+                }
             }
             return;
         }
@@ -867,6 +903,13 @@ fn main() {
 fn exit_with_usage(message: &str) -> ! {
     eprintln!("{message}");
     std::process::exit(2);
+}
+
+fn local_device_name() -> Option<String> {
+    ["COMPUTERNAME", "HOSTNAME"]
+        .into_iter()
+        .find_map(|name| std::env::var(name).ok())
+        .filter(|name| !name.is_empty())
 }
 
 fn benchmark_capture(frame_count: u32) -> Result<(), Box<dyn std::error::Error>> {

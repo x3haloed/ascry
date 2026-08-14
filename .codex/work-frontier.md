@@ -47,6 +47,9 @@ A person can use Ascry to access and manage their own computers from elsewhereâ€
 - **Invariant:** Routine setup, pairing, connection, reconnection, and access management are available through an understandable graphical application without editing configuration files or using a shell.
   **Evidence:** The project owner accepted this as the defining Beta outcome and chose a computer-centered home with an obvious Add a computer action followed by a clear access/allow-access role choice.
 
+- **Invariant:** When Ascry can safely determine or attempt the next setup action, it does so before asking the user to interpret instructions; recovery guidance is disclosed only where the attempted path cannot continue.
+  **Evidence:** In direct UX evaluation, immediate nearby discovery followed by a single contextual invitation fallback made the pairing order feel causally obvious, while up-front instructions made the same steps feel out of order and more cognitively taxing.
+
 ## Prediction errors
 
 <!--

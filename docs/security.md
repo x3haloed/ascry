@@ -81,6 +81,14 @@ name, while the Noise handshake supplies the new client's long-lived public
 key. The host validates and atomically replaces `host.conf`, acknowledges only
 after that durable authorization exists, and reloads the installed host.
 
+Only while that one-shot listener is active, the host also answers versioned
+UDP nearby-discovery requests. Its unicast response discloses the user-visible
+device name and TCP pairing port to the requesting local-network peer. It does
+not contain the invitation secret, either static public key, authorization
+state, or routine host address. The client derives the candidate address from
+the UDP packet source. Discovery conveys presence, not authority; selecting a
+candidate must still complete an authenticated pairing flow.
+
 The client does not persist its generated private identity or profile until it
 receives the encrypted acknowledgement. A wrong PSK may let the initiator send
 the final Noise handshake record, but the responder rejects it and cannot send

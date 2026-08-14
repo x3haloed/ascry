@@ -306,11 +306,16 @@ To enroll a new owned device without copying public keys or editing the host
 configuration, open a separate one-shot pairing listener on the host:
 
 ```sh
-ascry pair-host ~/.config/ascry/host.conf 0.0.0.0:4950 home-host:4949
+ascry pair-host ~/.config/ascry/host.conf 0.0.0.0:4950 home-host:4949 "Home computer"
 ```
 
 It prints one `ascry-pair-v1|...` invitation and waits for one connection for at
-most five minutes. Transfer that complete invitation to the new device through
+most five minutes. During that window it also answers versioned UDP discovery
+requests on the pairing port; the response contains only the display name and
+pairing port, and derives the reachable address from the packet source. A
+nearby client can exercise that path with `ascry discover`.
+
+Transfer the complete invitation to the new device through
 an existing private channel, then run:
 
 ```sh

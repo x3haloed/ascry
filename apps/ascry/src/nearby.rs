@@ -1,0 +1,233 @@
+use std::error::Error;
+use std::net::{IpAddr, SocketAddr, ToSocketAddrs as _, UdpSocket};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+const MAGIC: [u8; 4] = *b"ASND";
+const VERSION: u8 = 1;
+const DISCOVER: u8 = 1;
+const OFFER: u8 = 2;
+const NONCE_BYTES: usize = 16;
+const HEADER_BYTES: usize = 4 + 1 + 1 + NONCE_BYTES;
+const MAX_DEVICE_NAME_BYTES: usize = 63;
+
+#[derive(Debug, Eq, PartialEq)]
+pub struct NearbyComputer {
+    pub name: String,
+    pub pairing_address: SocketAddr,
+}
+
+pub struct Advertiser {
+    stop: Arc<AtomicBool>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Advertiser {
+    pub fn start(
+        bind_address: &str,
+        device_name: &str,
+        pairing_port: u16,
+    ) -> Result<Self, Box<dyn Error>> {
+        validate_device_name(device_name)?;
+        if pairing_port == 0 {
+            return Err("nearby pairing port must be nonzero".into());
+        }
+        let socket = UdpSocket::bind(bind_address)?;
+        socket.set_read_timeout(Some(Duration::from_millis(100)))?;
+        let stop = Arc::new(AtomicBool::new(false));
+        let thread_stop = Arc::clone(&stop);
+        let name = device_name.to_owned();
+        let thread = std::thread::Builder::new()
+            .name("ascry-nearby-advertiser".into())
+            .spawn(move || advertise(&socket, &name, pairing_port, &thread_stop))?;
+        Ok(Self {
+            stop,
+            thread: Some(thread),
+        })
+    }
+}
+
+impl Drop for Advertiser {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+pub fn discover(destination: &str, wait: Duration) -> Result<Vec<NearbyComputer>, Box<dyn Error>> {
+    if wait.is_zero() || wait > Duration::from_secs(10) {
+        return Err("nearby discovery wait must be between 1 millisecond and 10 seconds".into());
+    }
+    let destination = destination
+        .to_socket_addrs()?
+        .next()
+        .ok_or("nearby discovery destination did not resolve")?;
+    let socket = match destination {
+        SocketAddr::V4(_) => UdpSocket::bind("0.0.0.0:0")?,
+        SocketAddr::V6(_) => UdpSocket::bind("[::]:0")?,
+    };
+    if destination.is_ipv4() {
+        socket.set_broadcast(true)?;
+    }
+    socket.set_read_timeout(Some(Duration::from_millis(100)))?;
+    let identity = ascry_session::generate_identity()?;
+    let mut nonce = [0_u8; NONCE_BYTES];
+    nonce.copy_from_slice(&identity.private_key()[..NONCE_BYTES]);
+    socket.send_to(&discovery_request(&nonce), destination)?;
+
+    let deadline = Instant::now() + wait;
+    let mut buffer = [0_u8; 512];
+    let mut found = Vec::new();
+    while Instant::now() < deadline {
+        match socket.recv_from(&mut buffer) {
+            Ok((length, source)) => {
+                if let Ok(computer) = read_offer(&buffer[..length], &nonce, source.ip())
+                    && !found.iter().any(|existing: &NearbyComputer| {
+                        existing.pairing_address == computer.pairing_address
+                    })
+                {
+                    found.push(computer);
+                }
+            }
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                ) => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
+    found.sort_by(|left, right| left.name.cmp(&right.name));
+    Ok(found)
+}
+
+fn advertise(socket: &UdpSocket, device_name: &str, pairing_port: u16, stop: &AtomicBool) {
+    let mut buffer = [0_u8; 512];
+    while !stop.load(Ordering::Acquire) {
+        match socket.recv_from(&mut buffer) {
+            Ok((length, source)) => {
+                if let Ok(nonce) = read_discovery_request(&buffer[..length]) {
+                    let _ = socket.send_to(&offer(&nonce, pairing_port, device_name), source);
+                }
+            }
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                ) => {}
+            Err(_) => break,
+        }
+    }
+}
+
+fn discovery_request(nonce: &[u8; NONCE_BYTES]) -> [u8; HEADER_BYTES] {
+    let mut message = [0_u8; HEADER_BYTES];
+    message[..4].copy_from_slice(&MAGIC);
+    message[4] = VERSION;
+    message[5] = DISCOVER;
+    message[6..].copy_from_slice(nonce);
+    message
+}
+
+fn read_discovery_request(message: &[u8]) -> Result<[u8; NONCE_BYTES], Box<dyn Error>> {
+    if message.len() != HEADER_BYTES
+        || message[..4] != MAGIC
+        || message[4] != VERSION
+        || message[5] != DISCOVER
+    {
+        return Err("invalid nearby discovery request".into());
+    }
+    let mut nonce = [0_u8; NONCE_BYTES];
+    nonce.copy_from_slice(&message[6..]);
+    Ok(nonce)
+}
+
+fn offer(nonce: &[u8; NONCE_BYTES], pairing_port: u16, device_name: &str) -> Vec<u8> {
+    let name = device_name.as_bytes();
+    let mut message = Vec::with_capacity(HEADER_BYTES + 3 + name.len());
+    message.extend_from_slice(&MAGIC);
+    message.extend_from_slice(&[VERSION, OFFER]);
+    message.extend_from_slice(nonce);
+    message.extend_from_slice(&pairing_port.to_be_bytes());
+    message.push(u8::try_from(name.len()).expect("validated nearby device name length"));
+    message.extend_from_slice(name);
+    message
+}
+
+fn read_offer(
+    message: &[u8],
+    expected_nonce: &[u8; NONCE_BYTES],
+    source_ip: IpAddr,
+) -> Result<NearbyComputer, Box<dyn Error>> {
+    if message.len() < HEADER_BYTES + 3
+        || message[..4] != MAGIC
+        || message[4] != VERSION
+        || message[5] != OFFER
+        || message[6..HEADER_BYTES] != expected_nonce[..]
+    {
+        return Err("invalid nearby discovery offer".into());
+    }
+    let pairing_port = u16::from_be_bytes([message[HEADER_BYTES], message[HEADER_BYTES + 1]]);
+    if pairing_port == 0 {
+        return Err("nearby discovery offer has a zero pairing port".into());
+    }
+    let name_length = usize::from(message[HEADER_BYTES + 2]);
+    if message.len() != HEADER_BYTES + 3 + name_length {
+        return Err("nearby discovery offer has an invalid device name length".into());
+    }
+    let name = std::str::from_utf8(&message[HEADER_BYTES + 3..])?;
+    validate_device_name(name)?;
+    Ok(NearbyComputer {
+        name: name.to_owned(),
+        pairing_address: SocketAddr::new(source_ip, pairing_port),
+    })
+}
+
+fn validate_device_name(name: &str) -> Result<(), Box<dyn Error>> {
+    if name.is_empty() || name.len() > MAX_DEVICE_NAME_BYTES || name.chars().any(char::is_control) {
+        return Err("nearby device name must be 1 to 63 UTF-8 bytes without controls".into());
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::net::{IpAddr, Ipv4Addr, UdpSocket};
+    use std::time::Duration;
+
+    use super::{
+        Advertiser, discover, discovery_request, offer, read_discovery_request, read_offer,
+    };
+
+    #[test]
+    fn discovery_messages_round_trip_and_bind_address_to_packet_source() {
+        let nonce = [0x31; 16];
+        assert_eq!(
+            read_discovery_request(&discovery_request(&nonce)).unwrap(),
+            nonce
+        );
+        let source = IpAddr::V4(Ipv4Addr::new(192, 0, 2, 7));
+        let computer = read_offer(&offer(&nonce, 4950, "Living Room PC"), &nonce, source).unwrap();
+        assert_eq!(computer.name, "Living Room PC");
+        assert_eq!(computer.pairing_address.to_string(), "192.0.2.7:4950");
+        assert!(read_offer(&offer(&[0x44; 16], 4950, "PC"), &nonce, source).is_err());
+        assert!(read_offer(&offer(&nonce, 0, "PC"), &nonce, source).is_err());
+    }
+
+    #[test]
+    fn loopback_discovery_finds_only_an_active_pairing_advertiser() {
+        let reservation = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let address = reservation.local_addr().unwrap();
+        drop(reservation);
+        let advertiser = Advertiser::start(&address.to_string(), "Test Linux", 61234).unwrap();
+        let found = discover(&address.to_string(), Duration::from_millis(250)).unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].name, "Test Linux");
+        assert_eq!(found[0].pairing_address.to_string(), "127.0.0.1:61234");
+        drop(advertiser);
+    }
+}
