@@ -234,7 +234,7 @@ impl AscryApp {
                     PAIR_ADDRESS,
                     HOST_ADDRESS,
                     &local_device_name(),
-                    false,
+                    true,
                     |request| {
                         let (decision_tx, decision_rx) = mpsc::channel();
                         if sender

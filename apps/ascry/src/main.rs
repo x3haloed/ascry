@@ -954,6 +954,15 @@ fn local_device_name() -> Option<String> {
         .into_iter()
         .find_map(|name| std::env::var(name).ok())
         .filter(|name| !name.is_empty())
+        .or_else(|| {
+            let output = std::process::Command::new("hostname").output().ok()?;
+            if !output.status.success() {
+                return None;
+            }
+            let name = String::from_utf8(output.stdout).ok()?;
+            let name = name.trim();
+            (!name.is_empty()).then(|| name.to_owned())
+        })
 }
 
 fn benchmark_capture(frame_count: u32) -> Result<(), Box<dyn std::error::Error>> {
