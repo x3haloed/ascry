@@ -1290,11 +1290,11 @@ fn open_sized_viewer_window(
             ..minifb::WindowOptions::default()
         },
     )?;
-    let mut view_menu = minifb::Menu::new("View")?;
-    view_menu
+    let mut display_menu = minifb::Menu::new("Display")?;
+    display_menu
         .add_item("Match Host Aspect Ratio", MATCH_HOST_ASPECT_MENU_ID)
         .build();
-    window.add_menu(&view_menu);
+    window.add_menu(&display_menu);
     Ok(window)
 }
 

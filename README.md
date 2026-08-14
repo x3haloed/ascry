@@ -226,7 +226,7 @@ does not continuously synchronize either clipboard or transfer images/files.
 
 The viewer opens a visible status surface before its first network attempt, so
 an unavailable VPN or host does not leave a graphical launcher apparently doing
-nothing. The same window can be resized freely; **View → Match Host Aspect
+nothing. The same window can be resized freely; **Display → Match Host Aspect
 Ratio** snaps it to the host display's proportions only when requested.
 Its title reports connecting or reconnecting state, then delivered frames,
 changed-screen updates, target cadence, and bandwidth. After a transient link
