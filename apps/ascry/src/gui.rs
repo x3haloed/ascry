@@ -88,6 +88,7 @@ struct AscryApp {
 impl AscryApp {
     fn new() -> Self {
         let root = application_data_dir();
+        let _ = migrate_legacy_profile(&root);
         let (events_tx, events_rx) = mpsc::channel();
         let computers = remembered_computers(&root);
         Self {
@@ -510,20 +511,24 @@ fn remembered_computers(root: &Path) -> Vec<RememberedComputer> {
     };
     let mut computers: Vec<_> = entries
         .filter_map(Result::ok)
-        .filter(|entry| {
-            entry
-                .path()
+        .filter_map(|entry| {
+            let path = entry.path();
+            let (name, profile) = if path.is_dir() {
+                (
+                    path.file_name()?.to_str()?.to_owned(),
+                    path.join("client.conf"),
+                )
+            } else if path
                 .extension()
                 .is_some_and(|extension| extension == "conf")
-        })
-        .map(|entry| RememberedComputer {
-            name: entry
-                .path()
-                .file_stem()
-                .and_then(|name| name.to_str())
-                .unwrap_or("Computer")
-                .to_owned(),
-            profile: entry.path(),
+            {
+                (path.file_stem()?.to_str()?.to_owned(), path)
+            } else {
+                return None;
+            };
+            profile
+                .exists()
+                .then_some(RememberedComputer { name, profile })
         })
         .collect();
     computers.sort_by(|left, right| left.name.cmp(&right.name));
@@ -531,7 +536,7 @@ fn remembered_computers(root: &Path) -> Vec<RememberedComputer> {
 }
 
 fn unique_profile_path(root: &Path, name: &str) -> PathBuf {
-    let safe_name: String = name
+    let mut safe_name: String = name
         .chars()
         .map(|character| {
             if character.is_ascii_alphanumeric() || character == '-' || character == '_' {
@@ -541,15 +546,52 @@ fn unique_profile_path(root: &Path, name: &str) -> PathBuf {
             }
         })
         .collect();
+    if safe_name.is_empty() {
+        "computer".clone_into(&mut safe_name);
+    }
     let directory = root.join("computers");
-    let base = directory.join(format!("{safe_name}.conf"));
+    let base = directory.join(&safe_name);
     if !base.exists() {
-        return base;
+        return base.join("client.conf");
     }
     (2..10_000)
-        .map(|suffix| directory.join(format!("{safe_name}-{suffix}.conf")))
+        .map(|suffix| directory.join(format!("{safe_name}-{suffix}")))
         .find(|path| !path.exists())
-        .unwrap_or_else(|| directory.join(format!("{safe_name}-{}.conf", std::process::id())))
+        .unwrap_or_else(|| directory.join(format!("{safe_name}-{}", std::process::id())))
+        .join("client.conf")
+}
+
+fn migrate_legacy_profile(root: &Path) -> Result<(), Box<dyn Error>> {
+    let profiles = root.join("computers");
+    let Ok(entries) = std::fs::read_dir(&profiles) else {
+        return Ok(());
+    };
+    let legacy: Vec<_> = entries
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| {
+            path.extension()
+                .is_some_and(|extension| extension == "conf")
+        })
+        .collect();
+    let shared_identity = profiles.join("client.key");
+    if legacy.len() != 1 || !shared_identity.exists() {
+        return Ok(());
+    }
+    let source = &legacy[0];
+    let name = source.file_stem().ok_or("legacy profile has no name")?;
+    let destination = profiles.join(name);
+    if destination.exists() {
+        return Ok(());
+    }
+    std::fs::create_dir(&destination)?;
+    let identity_destination = destination.join("client.key");
+    std::fs::rename(&shared_identity, &identity_destination)?;
+    if let Err(error) = std::fs::rename(source, destination.join("client.conf")) {
+        let _ = std::fs::rename(identity_destination, shared_identity);
+        return Err(error.into());
+    }
+    Ok(())
 }
 
 fn launch_connection(profile: &Path) -> Result<(), Box<dyn Error>> {
@@ -558,4 +600,47 @@ fn launch_connection(profile: &Path) -> Result<(), Box<dyn Error>> {
         .arg(profile)
         .spawn()?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use super::{migrate_legacy_profile, remembered_computers, unique_profile_path};
+
+    #[test]
+    fn each_computer_gets_an_independent_identity_directory() {
+        let root = std::env::temp_dir().join(format!("ascry-gui-profiles-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        assert_eq!(
+            unique_profile_path(&root, "Resident host"),
+            root.join("computers/Resident-host/client.conf")
+        );
+        fs::create_dir_all(root.join("computers/Resident-host")).unwrap();
+        assert_eq!(
+            unique_profile_path(&root, "Resident host"),
+            root.join("computers/Resident-host-2/client.conf")
+        );
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn migrates_the_single_legacy_profile_without_changing_relative_identity() {
+        let root = std::env::temp_dir().join(format!("ascry-gui-migration-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let profiles = root.join("computers");
+        fs::create_dir_all(&profiles).unwrap();
+        fs::write(profiles.join("client.key"), b"private identity").unwrap();
+        fs::write(profiles.join("linux.conf"), b"identity = client.key\n").unwrap();
+        migrate_legacy_profile(&root).unwrap();
+        assert_eq!(
+            fs::read(profiles.join("linux/client.key")).unwrap(),
+            b"private identity"
+        );
+        let computers = remembered_computers(&root);
+        assert_eq!(computers.len(), 1);
+        assert_eq!(computers[0].name, "linux");
+        assert_eq!(computers[0].profile, profiles.join("linux/client.conf"));
+        fs::remove_dir_all(root).unwrap();
+    }
 }
