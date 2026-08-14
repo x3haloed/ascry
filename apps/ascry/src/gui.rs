@@ -1,0 +1,512 @@
+use std::error::Error;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::time::Duration;
+
+use eframe::egui::{self, Align, Color32, Layout, RichText};
+
+const PAIR_ADDRESS: &str = "0.0.0.0:4950";
+const HOST_ADDRESS: &str = "0.0.0.0:4949";
+
+pub fn run() -> Result<(), Box<dyn Error>> {
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_inner_size([620.0, 520.0])
+            .with_min_inner_size([480.0, 420.0]),
+        ..Default::default()
+    };
+    eframe::run_native(
+        "Ascry",
+        options,
+        Box::new(|context| {
+            configure_style(&context.egui_ctx);
+            Ok(Box::new(AscryApp::new()))
+        }),
+    )?;
+    Ok(())
+}
+
+fn configure_style(context: &egui::Context) {
+    let mut style = (*context.style()).clone();
+    style.spacing.button_padding = egui::vec2(18.0, 10.0);
+    style.spacing.item_spacing = egui::vec2(10.0, 12.0);
+    style.visuals.widgets.active.corner_radius = 8.0.into();
+    style.visuals.widgets.hovered.corner_radius = 8.0.into();
+    style.visuals.widgets.inactive.corner_radius = 8.0.into();
+    context.set_style(style);
+}
+
+#[derive(Clone)]
+struct RememberedComputer {
+    name: String,
+    profile: PathBuf,
+}
+
+enum Screen {
+    Home,
+    ChooseRole,
+    Discovering,
+    Nearby(Vec<crate::nearby::NearbyComputer>),
+    ClientVerification { computer: String, phrase: String },
+    HostWaiting,
+    HostApproval(crate::pairing::ApprovalRequest),
+    Paired(String),
+    Problem { title: String, detail: String },
+}
+
+enum Event {
+    Discovered(Result<Vec<crate::nearby::NearbyComputer>, String>),
+    ClientVerification {
+        computer: String,
+        phrase: String,
+    },
+    ClientFinished {
+        computer: String,
+        result: Result<(), String>,
+    },
+    HostApproval {
+        request: crate::pairing::ApprovalRequest,
+        decision: Sender<bool>,
+    },
+    HostFinished(Result<(), String>),
+}
+
+struct AscryApp {
+    root: PathBuf,
+    screen: Screen,
+    computers: Vec<RememberedComputer>,
+    events_tx: Sender<Event>,
+    events_rx: Receiver<Event>,
+    host_decision: Option<Sender<bool>>,
+}
+
+impl AscryApp {
+    fn new() -> Self {
+        let root = application_data_dir();
+        let (events_tx, events_rx) = mpsc::channel();
+        let computers = remembered_computers(&root);
+        Self {
+            root,
+            screen: Screen::Home,
+            computers,
+            events_tx,
+            events_rx,
+            host_decision: None,
+        }
+    }
+
+    fn receive_events(&mut self, context: &egui::Context) {
+        while let Ok(event) = self.events_rx.try_recv() {
+            match event {
+                Event::Discovered(Ok(computers)) => self.screen = Screen::Nearby(computers),
+                Event::Discovered(Err(detail)) => {
+                    self.screen = Screen::Problem {
+                        title: "Nearby search didn’t work".into(),
+                        detail,
+                    };
+                }
+                Event::ClientVerification { computer, phrase } => {
+                    self.screen = Screen::ClientVerification { computer, phrase };
+                }
+                Event::ClientFinished { computer, result } => match result {
+                    Ok(()) => {
+                        self.computers = remembered_computers(&self.root);
+                        self.screen = Screen::Paired(computer);
+                    }
+                    Err(detail) => {
+                        self.screen = Screen::Problem {
+                            title: "Couldn’t add this computer".into(),
+                            detail,
+                        };
+                    }
+                },
+                Event::HostApproval { request, decision } => {
+                    self.host_decision = Some(decision);
+                    self.screen = Screen::HostApproval(request);
+                }
+                Event::HostFinished(Ok(())) => {
+                    self.screen = Screen::Paired("This computer is ready".into());
+                }
+                Event::HostFinished(Err(detail)) => {
+                    self.screen = Screen::Problem {
+                        title: "Couldn’t allow access".into(),
+                        detail,
+                    };
+                }
+            }
+            context.request_repaint();
+        }
+    }
+
+    fn start_discovery(&mut self, context: &egui::Context) {
+        self.screen = Screen::Discovering;
+        let sender = self.events_tx.clone();
+        let context = context.clone();
+        std::thread::spawn(move || {
+            let result =
+                crate::nearby::discover(Duration::from_secs(3)).map_err(|error| error.to_string());
+            let _ = sender.send(Event::Discovered(result));
+            context.request_repaint();
+        });
+    }
+
+    fn start_client_pairing(
+        &mut self,
+        context: &egui::Context,
+        computer: &crate::nearby::NearbyComputer,
+    ) {
+        let profile = unique_profile_path(&self.root, &computer.name);
+        let device_name = local_device_name();
+        let sender = self.events_tx.clone();
+        let context = context.clone();
+        let name = computer.name.clone();
+        let address = computer.pairing_address.to_string();
+        self.screen = Screen::ClientVerification {
+            computer: name.clone(),
+            phrase: "Creating a secure connection…".into(),
+        };
+        std::thread::spawn(move || {
+            let phrase_sender = sender.clone();
+            let phrase_name = name.clone();
+            let result = crate::pairing::client_nearby_with_verification(
+                &profile,
+                &device_name,
+                &address,
+                move |phrase| {
+                    let _ = phrase_sender.send(Event::ClientVerification {
+                        computer: phrase_name,
+                        phrase,
+                    });
+                    context.request_repaint();
+                },
+            )
+            .map_err(|error| error.to_string());
+            let _ = sender.send(Event::ClientFinished {
+                computer: name,
+                result,
+            });
+        });
+    }
+
+    fn start_host_pairing(&mut self, context: &egui::Context) {
+        self.screen = Screen::HostWaiting;
+        let root = self.root.clone();
+        let sender = self.events_tx.clone();
+        let context = context.clone();
+        std::thread::spawn(move || {
+            let config = root.join("host.conf");
+            let result = (|| -> Result<(), Box<dyn Error>> {
+                if !config.exists() {
+                    crate::host_config::create_unpaired(&config)?;
+                }
+                crate::pairing::host_with_approval(
+                    &config,
+                    PAIR_ADDRESS,
+                    HOST_ADDRESS,
+                    &local_device_name(),
+                    false,
+                    |request| {
+                        let (decision_tx, decision_rx) = mpsc::channel();
+                        if sender
+                            .send(Event::HostApproval {
+                                request,
+                                decision: decision_tx,
+                            })
+                            .is_err()
+                        {
+                            return false;
+                        }
+                        context.request_repaint();
+                        decision_rx.recv().unwrap_or(false)
+                    },
+                )
+            })()
+            .map_err(|error| error.to_string());
+            let _ = sender.send(Event::HostFinished(result));
+            context.request_repaint();
+        });
+    }
+
+    fn decide_host_pairing(&mut self, allow: bool) {
+        if let Some(decision) = self.host_decision.take() {
+            let _ = decision.send(allow);
+            if allow {
+                self.screen = Screen::HostWaiting;
+            } else {
+                self.screen = Screen::Home;
+            }
+        }
+    }
+}
+
+impl eframe::App for AscryApp {
+    fn update(&mut self, context: &egui::Context, _frame: &mut eframe::Frame) {
+        self.receive_events(context);
+        egui::CentralPanel::default().show(context, |ui| {
+            ui.add_space(28.0);
+            ui.horizontal(|ui| {
+                ui.add_space(28.0);
+                ui.vertical(|ui| {
+                    ui.set_max_width(540.0);
+                    ui.heading(RichText::new("Ascry").size(28.0));
+                    ui.add_space(24.0);
+                    self.show_screen(ui, context);
+                });
+            });
+        });
+    }
+}
+
+impl AscryApp {
+    #[allow(
+        clippy::too_many_lines,
+        reason = "screen states remain together while the first integrated flow is evaluated"
+    )]
+    fn show_screen(&mut self, ui: &mut egui::Ui, context: &egui::Context) {
+        match &mut self.screen {
+            Screen::Home => {
+                ui.heading("Your computers");
+                ui.label("Access the computers you own, wherever you are.");
+                ui.add_space(18.0);
+                for computer in &self.computers {
+                    ui.group(|ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new(&computer.name).strong());
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if ui.button("Connect").clicked() {
+                                    match launch_connection(&computer.profile) {
+                                        Ok(()) => {}
+                                        Err(error) => {
+                                            self.screen = Screen::Problem {
+                                                title: "Couldn’t open this computer".into(),
+                                                detail: error.to_string(),
+                                            };
+                                        }
+                                    }
+                                }
+                            });
+                        });
+                    });
+                }
+                if self.computers.is_empty() {
+                    ui.label(RichText::new("No computers added yet").color(Color32::GRAY));
+                }
+                ui.add_space(20.0);
+                if ui.button("＋  Add a computer").clicked() {
+                    self.screen = Screen::ChooseRole;
+                }
+            }
+            Screen::ChooseRole => {
+                ui.heading("Add a computer");
+                ui.label("What would you like to do?");
+                ui.add_space(20.0);
+                if wide_button(ui, "Access another computer").clicked() {
+                    self.start_discovery(context);
+                }
+                if wide_button(ui, "Allow access to this computer").clicked() {
+                    self.start_host_pairing(context);
+                }
+                back_button(ui, &mut self.screen);
+            }
+            Screen::Discovering => {
+                ui.heading("Looking for your computer…");
+                ui.spinner();
+                ui.label("Ascry is checking your nearby network.");
+            }
+            Screen::Nearby(computers) => {
+                ui.heading("Choose your computer");
+                if computers.is_empty() {
+                    ui.label("No computers appeared yet.");
+                } else {
+                    ui.label("Computers ready to allow access appear here.");
+                }
+                ui.add_space(16.0);
+                let mut selected = None;
+                for (index, computer) in computers.iter().enumerate() {
+                    if wide_button(ui, &computer.name).clicked() {
+                        selected = Some(index);
+                    }
+                }
+                ui.add_space(18.0);
+                let invitation_clicked = ui
+                    .link("Can’t see your computer? Use a one-time invitation")
+                    .clicked();
+                if let Some(index) = selected {
+                    let computer = computers.remove(index);
+                    self.start_client_pairing(context, &computer);
+                } else if invitation_clicked {
+                    self.screen = Screen::Problem {
+                        title: "One-time invitations are coming next".into(),
+                        detail: "Nearby pairing is the supported graphical path in this slice."
+                            .into(),
+                    };
+                }
+            }
+            Screen::ClientVerification { computer, phrase } => {
+                ui.heading(format!("Connecting to {computer}"));
+                ui.label("Check that these words appear on both computers:");
+                phrase_card(ui, phrase);
+                ui.label("Waiting for the other computer to allow access…");
+                ui.spinner();
+            }
+            Screen::HostWaiting => {
+                ui.heading("This computer is ready");
+                ui.label("On your other computer, choose this computer from the nearby list.");
+                ui.add_space(16.0);
+                ui.spinner();
+                ui.label("Waiting for a pairing request…");
+            }
+            Screen::HostApproval(request) => {
+                let name = request.device_name.clone();
+                let phrase = request.verification_phrase.clone();
+                ui.heading(format!("Allow {name}?"));
+                ui.label("Check that these words appear on both computers:");
+                phrase_card(ui, &phrase);
+                ui.label("Only allow access if the words match exactly.");
+                ui.add_space(16.0);
+                ui.horizontal(|ui| {
+                    if ui.button("Allow").clicked() {
+                        self.decide_host_pairing(true);
+                    }
+                    if ui.button("Don’t allow").clicked() {
+                        self.decide_host_pairing(false);
+                    }
+                });
+            }
+            Screen::Paired(computer) => {
+                ui.heading("Computer added");
+                ui.label(format!("{computer} is now remembered by Ascry."));
+                ui.add_space(16.0);
+                if ui.button("Done").clicked() {
+                    self.screen = Screen::Home;
+                }
+            }
+            Screen::Problem { title, detail } => {
+                ui.heading(title.as_str());
+                ui.label(detail.as_str());
+                ui.add_space(16.0);
+                if ui.button("Back").clicked() {
+                    self.screen = Screen::Home;
+                }
+            }
+        }
+    }
+}
+
+fn wide_button(ui: &mut egui::Ui, text: &str) -> egui::Response {
+    ui.add_sized(
+        [ui.available_width().min(500.0), 48.0],
+        egui::Button::new(text),
+    )
+}
+
+fn phrase_card(ui: &mut egui::Ui, phrase: &str) {
+    ui.add_space(12.0);
+    egui::Frame::group(ui.style())
+        .inner_margin(18.0)
+        .show(ui, |ui| {
+            ui.label(RichText::new(phrase).size(22.0).strong());
+        });
+    ui.add_space(12.0);
+}
+
+fn back_button(ui: &mut egui::Ui, screen: &mut Screen) {
+    ui.add_space(12.0);
+    if ui.link("Back").clicked() {
+        *screen = Screen::Home;
+    }
+}
+
+fn application_data_dir() -> PathBuf {
+    #[cfg(target_os = "macos")]
+    return home_dir().join("Library/Application Support/Ascry");
+    #[cfg(target_os = "windows")]
+    return std::env::var_os("APPDATA")
+        .map_or_else(home_dir, PathBuf::from)
+        .join("Ascry");
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    return std::env::var_os("XDG_CONFIG_HOME")
+        .map_or_else(|| home_dir().join(".config"), PathBuf::from)
+        .join("ascry");
+}
+
+fn home_dir() -> PathBuf {
+    std::env::var_os(if cfg!(target_os = "windows") {
+        "USERPROFILE"
+    } else {
+        "HOME"
+    })
+    .map_or_else(|| PathBuf::from("."), PathBuf::from)
+}
+
+fn local_device_name() -> String {
+    crate::local_device_name()
+        .unwrap_or_else(|| "my-device".into())
+        .chars()
+        .map(|character| {
+            if character.is_ascii_alphanumeric() || character == '-' || character == '_' {
+                character
+            } else {
+                '-'
+            }
+        })
+        .take(63)
+        .collect()
+}
+
+fn remembered_computers(root: &Path) -> Vec<RememberedComputer> {
+    let profiles = root.join("computers");
+    let Ok(entries) = std::fs::read_dir(profiles) else {
+        return Vec::new();
+    };
+    let mut computers: Vec<_> = entries
+        .filter_map(Result::ok)
+        .filter(|entry| {
+            entry
+                .path()
+                .extension()
+                .is_some_and(|extension| extension == "conf")
+        })
+        .map(|entry| RememberedComputer {
+            name: entry
+                .path()
+                .file_stem()
+                .and_then(|name| name.to_str())
+                .unwrap_or("Computer")
+                .to_owned(),
+            profile: entry.path(),
+        })
+        .collect();
+    computers.sort_by(|left, right| left.name.cmp(&right.name));
+    computers
+}
+
+fn unique_profile_path(root: &Path, name: &str) -> PathBuf {
+    let safe_name: String = name
+        .chars()
+        .map(|character| {
+            if character.is_ascii_alphanumeric() || character == '-' || character == '_' {
+                character
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    let directory = root.join("computers");
+    let base = directory.join(format!("{safe_name}.conf"));
+    if !base.exists() {
+        return base;
+    }
+    (2..10_000)
+        .map(|suffix| directory.join(format!("{safe_name}-{suffix}.conf")))
+        .find(|path| !path.exists())
+        .unwrap_or_else(|| directory.join(format!("{safe_name}-{}.conf", std::process::id())))
+}
+
+fn launch_connection(profile: &Path) -> Result<(), Box<dyn Error>> {
+    std::process::Command::new(std::env::current_exe()?)
+        .arg("connect")
+        .arg(profile)
+        .spawn()?;
+    Ok(())
+}

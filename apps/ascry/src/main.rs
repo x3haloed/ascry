@@ -1,5 +1,3 @@
-use ascry_core::{DesktopCapabilities, EndpointRole, Platform};
-
 use std::fs::{File, OpenOptions};
 use std::io::{BufWriter, Write as _};
 use std::path::Path;
@@ -7,6 +5,7 @@ use std::time::Instant;
 
 mod client_config;
 mod diagnostics;
+mod gui;
 mod hardware;
 mod host_config;
 mod identity;
@@ -20,12 +19,27 @@ mod windows_h264;
 
 #[allow(
     clippy::too_many_lines,
+    clippy::needless_return,
     reason = "the temporary CLI dispatcher will move to the alpha UI boundary"
 )]
 fn main() {
     let mut arguments = std::env::args_os();
     let _executable = arguments.next();
     match arguments.next().as_deref() {
+        None => {
+            if let Err(error) = gui::run() {
+                eprintln!("application failed: {error}");
+                std::process::exit(1);
+            }
+            return;
+        }
+        Some(command) if command == std::ffi::OsStr::new("gui") => {
+            if let Err(error) = gui::run() {
+                eprintln!("application failed: {error}");
+                std::process::exit(1);
+            }
+            return;
+        }
         Some(command) if command == std::ffi::OsStr::new("capture") => {
             let output = arguments.next().unwrap_or_else(|| "ascry-frame.ppm".into());
             if let Err(error) = capture(Path::new(&output)) {
@@ -927,19 +941,7 @@ fn main() {
             eprintln!("unknown command: {}", command.to_string_lossy());
             std::process::exit(2);
         }
-        None => {}
     }
-
-    let Some(platform) = Platform::current() else {
-        eprintln!("Ascry does not support this platform yet.");
-        std::process::exit(1);
-    };
-
-    let capabilities = DesktopCapabilities::implemented(platform);
-    println!("Ascry platform probe");
-    println!("platform: {platform}");
-    println!("host: {}", capabilities.supports(EndpointRole::Host));
-    println!("client: {}", capabilities.supports(EndpointRole::Client));
 }
 
 fn exit_with_usage(message: &str) -> ! {

@@ -70,6 +70,44 @@ pub fn create(
     Ok(identity)
 }
 
+pub fn create_unpaired(path: &Path) -> Result<ascry_session::StaticIdentity, Box<dyn Error>> {
+    if path.exists() {
+        return Err(format!("host configuration already exists: {}", path.display()).into());
+    }
+    let directory = path.parent().unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(directory)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        fs::set_permissions(directory, std::fs::Permissions::from_mode(0o700))?;
+    }
+    let identity_path = directory.join("host.key");
+    if identity_path.exists() {
+        return Err(format!("host identity already exists: {}", identity_path.display()).into());
+    }
+    let contents = format!(
+        "# Ascry personal host configuration\nidentity = host.key\nlog = host.log\nbind = 0.0.0.0:4949\ntarget_fps = 30\n{}",
+        if cfg!(target_os = "linux") {
+            "display = :0\n"
+        } else {
+            ""
+        },
+    );
+    parse(&contents, directory)?;
+    let identity = super::identity::create(&identity_path)?;
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.mode(0o600);
+    }
+    let mut file = options.open(path)?;
+    file.write_all(contents.as_bytes())?;
+    file.flush()?;
+    Ok(identity)
+}
+
 pub fn authorize_client(
     path: &Path,
     client_name: &str,
@@ -276,9 +314,6 @@ fn parse(contents: &str, base: &Path) -> Result<HostConfig, Box<dyn Error>> {
     if target_fps == 0 {
         return Err("target_fps must be greater than zero".into());
     }
-    if authorized_clients.is_empty() {
-        return Err("host config requires at least one authorized_client".into());
-    }
     Ok(HostConfig {
         identity_path: identity_path.ok_or("host config requires identity")?,
         log_path,
@@ -296,7 +331,7 @@ mod tests {
     use std::fs;
     use std::path::Path;
 
-    use super::{create, parse};
+    use super::{create, create_unpaired, parse};
 
     #[test]
     fn parses_service_configuration_and_relative_identity() {
@@ -324,9 +359,14 @@ mod tests {
     }
 
     #[test]
-    fn rejects_unknown_keys_and_missing_authorization() {
+    fn rejects_unknown_keys_and_accepts_deny_all_authorization() {
         assert!(parse("identity=host.key\nunknown=true", Path::new(".")).is_err());
-        assert!(parse("identity=host.key", Path::new(".")).is_err());
+        assert!(
+            parse("identity=host.key", Path::new("."))
+                .unwrap()
+                .authorized_clients
+                .is_empty()
+        );
     }
 
     #[test]
@@ -399,7 +439,21 @@ mod tests {
         assert_eq!(loaded.authorized_clients.len(), 1);
         assert_eq!(loaded.authorized_clients[0].name, "owner-laptop");
         assert!(super::revoke_client(&path, "travel-laptop").is_err());
-        assert!(super::revoke_client(&path, "owner-laptop").is_err());
+        super::revoke_client(&path, "owner-laptop").unwrap();
+        assert!(super::load(&path).unwrap().authorized_clients.is_empty());
+        fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn creates_an_unpaired_deny_all_host_for_guided_setup() {
+        let directory =
+            std::env::temp_dir().join(format!("ascry-unpaired-host-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&directory);
+        let path = directory.join("host.conf");
+        create_unpaired(&path).unwrap();
+        let config = super::load(&path).unwrap();
+        assert!(config.authorized_clients.is_empty());
+        assert_eq!(config.bind_address, "0.0.0.0:4949");
         fs::remove_dir_all(directory).unwrap();
     }
 }

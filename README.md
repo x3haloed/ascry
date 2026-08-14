@@ -7,9 +7,10 @@ publication-ready target is any-to-any hosting and connection across macOS,
 Windows, and popular Linux distributions, from high-performance local streaming
 to constrained remote links.
 
-The project is at its foundation stage. Its native core is a Rust workspace;
-capture, input, media, transport, and user-interface decisions will be made from
-working evidence rather than fixed up front.
+The project is at its foundation stage. Its native core and graphical
+application are a Rust workspace; capture, input, media, transport, and
+user-interface decisions are made from working evidence rather than fixed up
+front.
 
 ## Build
 
@@ -20,7 +21,12 @@ cargo test --workspace
 cargo run --bin ascry
 ```
 
-The executable currently probes the baseline capabilities of the build target.
+Running Ascry without arguments opens the graphical application. Its first
+integrated Beta flow can discover a computer advertising a pairing window,
+compare a three-word security phrase on both screens, authorize access on the
+host, and remember the newly trusted computer. Existing diagnostic and service
+commands remain available to development builds.
+
 Native CI also publishes commit-addressed optimized binaries for Ubuntu,
 macOS, and Windows; see [docs/builds.md](docs/builds.md).
 The requirement-by-requirement personal-access alpha audit is maintained in

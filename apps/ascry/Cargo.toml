@@ -16,6 +16,7 @@ ascry-media = { path = "../../crates/ascry-media" }
 ascry-protocol = { path = "../../crates/ascry-protocol" }
 ascry-session = { path = "../../crates/ascry-session" }
 arboard = { version = "3.6.1", default-features = false }
+eframe = { version = "0.31.1", default-features = false, features = ["accesskit", "wayland", "wgpu", "x11"] }
 mdns-sd = "0.21.0"
 
 [target.'cfg(target_os = "macos")'.dependencies]

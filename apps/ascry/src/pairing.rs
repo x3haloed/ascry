@@ -24,12 +24,49 @@ struct Invitation {
     secret: [u8; 32],
 }
 
+#[derive(Debug, Clone, Eq, PartialEq)]
+pub struct ApprovalRequest {
+    pub device_name: String,
+    pub peer: SocketAddr,
+    pub verification_phrase: String,
+}
+
 pub fn host(
     config_path: &Path,
     pairing_address: &str,
     host_address: &str,
     device_name: &str,
 ) -> Result<(), Box<dyn Error>> {
+    host_with_approval(
+        config_path,
+        pairing_address,
+        host_address,
+        device_name,
+        true,
+        |request| {
+            println!(
+                "pairing_request: allow '{}' from {}?",
+                request.device_name, request.peer
+            );
+            println!("pairing_verification: {}", request.verification_phrase);
+            println!("pairing_action: compare the words on both computers, then type 'allow'");
+            let mut decision = String::new();
+            std::io::stdin().read_line(&mut decision).is_ok() && decision.trim() == "allow"
+        },
+    )
+}
+
+pub fn host_with_approval<F>(
+    config_path: &Path,
+    pairing_address: &str,
+    host_address: &str,
+    device_name: &str,
+    reload_installed_host: bool,
+    approve: F,
+) -> Result<(), Box<dyn Error>>
+where
+    F: FnOnce(ApprovalRequest) -> bool,
+{
     validate_address(pairing_address)?;
     validate_address(host_address)?;
     let config = crate::host_config::load(config_path)?;
@@ -54,16 +91,42 @@ pub fn host(
     listener.set_nonblocking(true)?;
     let (stream, peer) = accept_before(&listener, Instant::now() + INVITATION_LIFETIME)?;
     stream.set_nodelay(true)?;
+    let nearby_host_address = reachable_host_address(host_address, stream.local_addr()?);
     match read_mode(&stream)? {
         INVITATION_MODE => {
             let channel = SecureChannel::accept_pairing(stream, &identity, &secret)?;
-            authorize(config_path, channel, peer, None)
+            authorize(
+                config_path,
+                channel,
+                peer,
+                None,
+                reload_installed_host,
+                |_| true,
+            )
         }
         NEARBY_MODE => {
             let channel = SecureChannel::accept(stream, &identity)?;
-            authorize(config_path, channel, peer, Some(host_address))
+            authorize(
+                config_path,
+                channel,
+                peer,
+                Some(&nearby_host_address),
+                reload_installed_host,
+                approve,
+            )
         }
         _ => Err("unsupported pairing mode".into()),
+    }
+}
+
+fn reachable_host_address(configured: &str, accepted_on: SocketAddr) -> String {
+    let Some((host, port)) = configured.rsplit_once(':') else {
+        return configured.to_owned();
+    };
+    if matches!(host, "0.0.0.0" | "[::]" | "::") {
+        SocketAddr::new(accepted_on.ip(), port.parse().unwrap_or(4949)).to_string()
+    } else {
+        configured.to_owned()
     }
 }
 
@@ -72,20 +135,19 @@ fn authorize(
     mut channel: SecureChannel<TcpStream>,
     peer: SocketAddr,
     nearby_host_address: Option<&str>,
+    reload_installed_host: bool,
+    approve: impl FnOnce(ApprovalRequest) -> bool,
 ) -> Result<(), Box<dyn Error>> {
     let request = channel.receive()?;
     let name = read_request(&request)?;
     if let Some(host_address) = nearby_host_address {
         channel.send(&details(host_address)?)?;
-        println!("pairing_request: allow '{name}' from {peer}?");
-        println!(
-            "pairing_verification: {}",
-            verification_phrase(channel.handshake_hash())
-        );
-        println!("pairing_action: compare the words on both computers, then type 'allow'");
-        let mut decision = String::new();
-        std::io::stdin().read_line(&mut decision)?;
-        if decision.trim() != "allow" {
+        let request = ApprovalRequest {
+            device_name: name.clone(),
+            peer,
+            verification_phrase: verification_phrase(channel.handshake_hash()),
+        };
+        if !approve(request) {
             channel.send(&rejection())?;
             return Err("nearby pairing was not allowed".into());
         }
@@ -93,8 +155,10 @@ fn authorize(
     crate::host_config::authorize_client(config_path, &name, channel.remote_static_key())?;
     channel.send(&acknowledgement())?;
     println!("pairing_status: authorized '{name}' from {peer}");
-    crate::service::reload_host_authorization()?;
-    println!("pairing_status: host authorization reloaded");
+    if reload_installed_host {
+        crate::service::reload_host_authorization()?;
+        println!("pairing_status: host authorization reloaded");
+    }
     Ok(())
 }
 
@@ -153,6 +217,21 @@ pub fn client_nearby(
     device_name: &str,
     pairing_address: &str,
 ) -> Result<(), Box<dyn Error>> {
+    client_nearby_with_verification(config_path, device_name, pairing_address, |phrase| {
+        println!("pairing_verification: {phrase}");
+        println!("pairing_status: waiting for approval on the other computer");
+    })
+}
+
+pub fn client_nearby_with_verification<F>(
+    config_path: &Path,
+    device_name: &str,
+    pairing_address: &str,
+    verified: F,
+) -> Result<(), Box<dyn Error>>
+where
+    F: FnOnce(String),
+{
     if config_path.exists() {
         return Err(format!("client profile already exists: {}", config_path.display()).into());
     }
@@ -164,11 +243,7 @@ pub fn client_nearby(
     let mut channel = SecureChannel::connect(stream, &identity)?;
     channel.send(&request(device_name)?)?;
     let host_address = read_details(&channel.receive()?)?;
-    println!(
-        "pairing_verification: {}",
-        verification_phrase(channel.handshake_hash())
-    );
-    println!("pairing_status: waiting for approval on the other computer");
+    verified(verification_phrase(channel.handshake_hash()));
     read_acknowledgement(&channel.receive()?)?;
     crate::client_config::create_with_identity(
         config_path,
@@ -378,6 +453,14 @@ mod tests {
             "home.example:4949"
         );
         assert_eq!(verification_phrase(&[0_u8; 32]), "amber · amber · amber");
+        assert_eq!(
+            super::reachable_host_address("0.0.0.0:4949", "192.168.1.4:4950".parse().unwrap()),
+            "192.168.1.4:4949"
+        );
+        assert_eq!(
+            super::reachable_host_address("home.example:4949", "192.168.1.4:4950".parse().unwrap()),
+            "home.example:4949"
+        );
     }
 
     #[test]
