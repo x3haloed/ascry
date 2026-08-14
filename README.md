@@ -64,6 +64,18 @@ ascry.exe benchmark-hardware-h264 1920 1080 120 20000000
 
 ## Prototype live viewer
 
+### Portable macOS app
+
+Build an ad-hoc-signed universal app for Apple Silicon and Intel Macs:
+
+```sh
+./packaging/macos/package-app.sh
+```
+
+The resulting `dist/Ascry-macos-universal.zip` can be moved to another Mac,
+unzipped, and dragged into Applications. Because this preview is not notarized,
+macOS may require the first launch through **Control-click → Open**.
+
 The current prototype streams independently decodable QOI frames over a
 versioned, receiver-paced protocol inside a mutually identified Noise XX
 session. It suppresses unchanged frames and binds to loopback by default.

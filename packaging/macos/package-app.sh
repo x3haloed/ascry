@@ -1,0 +1,32 @@
+#!/bin/sh
+set -eu
+
+repository_root=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
+output_directory="$repository_root/dist"
+bundle="$output_directory/Ascry.app"
+archive="$output_directory/Ascry-macos-universal.zip"
+
+cd "$repository_root"
+cargo build --release --locked --bin ascry --target aarch64-apple-darwin
+cargo build --release --locked --bin ascry --target x86_64-apple-darwin
+
+mkdir -p "$bundle/Contents/MacOS"
+cp packaging/macos/Info.plist "$bundle/Contents/Info.plist"
+lipo -create \
+    target/aarch64-apple-darwin/release/ascry \
+    target/x86_64-apple-darwin/release/ascry \
+    -output "$bundle/Contents/MacOS/ascry"
+chmod 755 "$bundle/Contents/MacOS/ascry"
+
+codesign --force --deep --sign - "$bundle"
+codesign --verify --deep --strict "$bundle"
+lipo "$bundle/Contents/MacOS/ascry" -verify_arch arm64 x86_64
+plutil -lint "$bundle/Contents/Info.plist"
+
+ditto -c -k --sequesterRsrc --keepParent "$bundle" "$archive"
+unzip -tq "$archive"
+verification_directory=$(mktemp -d "${TMPDIR:-/tmp}/ascry-package.XXXXXX")
+trap 'rm -rf "$verification_directory"' EXIT HUP INT TERM
+ditto -x -k "$archive" "$verification_directory"
+codesign --verify --deep --strict "$verification_directory/Ascry.app"
+printf '%s\n' "$archive"
