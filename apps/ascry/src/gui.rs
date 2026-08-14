@@ -51,11 +51,21 @@ enum Screen {
     ChooseRole,
     Discovering,
     Nearby(Vec<crate::nearby::NearbyComputer>),
-    ClientVerification { computer: String, phrase: String },
+    ClientVerification {
+        computer: String,
+        phrase: String,
+    },
+    HostReadiness {
+        capture_requested: bool,
+        input_requested: bool,
+    },
     HostWaiting,
     HostApproval(crate::pairing::ApprovalRequest),
     Paired(String),
-    Problem { title: String, detail: String },
+    Problem {
+        title: String,
+        detail: String,
+    },
 }
 
 enum Event {
@@ -259,6 +269,43 @@ impl AscryApp {
         });
     }
 
+    fn begin_host_setup(&mut self, context: &egui::Context) {
+        self.screen = Screen::HostReadiness {
+            capture_requested: false,
+            input_requested: false,
+        };
+        self.advance_host_readiness(context);
+    }
+
+    fn advance_host_readiness(&mut self, context: &egui::Context) {
+        let Screen::HostReadiness {
+            capture_requested,
+            input_requested,
+        } = self.screen
+        else {
+            return;
+        };
+        let capture_ready = ascry_capture::permission_granted();
+        let input_ready = ascry_input::permission_granted();
+        if capture_ready && input_ready {
+            self.start_host_pairing(context);
+            return;
+        }
+        let mut capture_requested = capture_requested;
+        let mut input_requested = input_requested;
+        if !capture_ready && !capture_requested {
+            capture_requested = true;
+            let _ = ascry_capture::request_permission();
+        } else if capture_ready && !input_ready && !input_requested {
+            input_requested = true;
+            let _ = ascry_input::request_permission();
+        }
+        self.screen = Screen::HostReadiness {
+            capture_requested,
+            input_requested,
+        };
+    }
+
     fn decide_host_pairing(&mut self, allow: bool) {
         if let Some(decision) = self.host_decision.take() {
             let _ = decision.send(allow);
@@ -274,6 +321,9 @@ impl AscryApp {
 impl eframe::App for AscryApp {
     fn update(&mut self, context: &egui::Context, _frame: &mut eframe::Frame) {
         self.receive_events(context);
+        if matches!(self.screen, Screen::HostReadiness { .. }) {
+            self.advance_host_readiness(context);
+        }
         egui::CentralPanel::default().show(context, |ui| {
             ui.add_space(28.0);
             ui.horizontal(|ui| {
@@ -345,7 +395,7 @@ impl AscryApp {
                     self.start_discovery(context);
                 }
                 if wide_button(ui, "Allow access to this computer").clicked() {
-                    self.start_host_pairing(context);
+                    self.begin_host_setup(context);
                 }
                 back_button(ui, &mut self.screen);
             }
@@ -399,6 +449,23 @@ impl AscryApp {
                 phrase_card(ui, phrase);
                 ui.label("Waiting for the other computer to allow access…");
                 ui.spinner();
+            }
+            Screen::HostReadiness { .. } => {
+                let capture_ready = ascry_capture::permission_granted();
+                let input_ready = ascry_input::permission_granted();
+                ui.heading("Finish preparing this computer");
+                ui.label("Before you leave this computer, Ascry needs permission to show and control its desktop.");
+                ui.add_space(16.0);
+                readiness_row(ui, "Screen Recording", capture_ready);
+                readiness_row(ui, "Remote Control", input_ready);
+                ui.add_space(16.0);
+                if ui.button("Check again").clicked() {
+                    self.screen = Screen::HostReadiness {
+                        capture_requested: capture_ready,
+                        input_requested: input_ready,
+                    };
+                }
+                ui.label("Ascry will continue automatically when both are allowed.");
             }
             Screen::HostWaiting => {
                 ui.heading("This computer is ready");
@@ -459,6 +526,16 @@ fn phrase_card(ui: &mut egui::Ui, phrase: &str) {
             ui.label(RichText::new(phrase).size(22.0).strong());
         });
     ui.add_space(12.0);
+}
+
+fn readiness_row(ui: &mut egui::Ui, label: &str, ready: bool) {
+    ui.horizontal(|ui| {
+        ui.label(if ready { "✓" } else { "○" });
+        ui.label(label);
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.label(if ready { "Allowed" } else { "Needs permission" });
+        });
+    });
 }
 
 fn back_button(ui: &mut egui::Ui, screen: &mut Screen) {

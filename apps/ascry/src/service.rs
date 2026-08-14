@@ -45,7 +45,7 @@ pub fn upgrade_installed(restart_host: bool) -> Result<(), Box<dyn Error>> {
                 use std::os::unix::fs::PermissionsExt as _;
                 fs::set_permissions(&staged, fs::Permissions::from_mode(0o755))?;
             }
-            let probe = Command::new(&staged).output();
+            let probe = Command::new(&staged).arg("platform-probe").output();
             match probe {
                 Ok(output) if output.status.success() => {}
                 Ok(output) => {

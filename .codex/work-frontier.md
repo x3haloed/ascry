@@ -53,6 +53,9 @@ A person can use Ascry to access and manage their own computers from elsewhereâ€
 - **Invariant:** Remote input is confined to deliberate interaction with the viewer; an unfocused viewer does not consume or forward local pointer or keyboard input.
   **Evidence:** In live Mac-to-Linux use through a nested NoMachine session, the project owner confirmed both working mouse and keyboard control and identified non-consumption while unfocused as crucial.
 
+- **Invariant:** Ascry does not present a computer as ready for unattended access until the host has verified every local permission required for both viewing and control.
+  **Evidence:** A live Mac host was paired and network-reachable but initially exposed only its wallpaper until Screen Recording was granted, then remained uncontrollable without separate input permission; either omission would strand a traveling user away from the physical machine.
+
 ## Prediction errors
 
 <!--

@@ -110,3 +110,21 @@ pub fn open_physical_console(
 pub fn capture_physical_console(display: Option<&str>) -> Result<Frame, Box<dyn Error>> {
     open_physical_console(display)?.capture()
 }
+
+/// Reports whether the current process may capture the physical console.
+#[must_use]
+pub fn permission_granted() -> bool {
+    #[cfg(target_os = "macos")]
+    return macos::permission_granted();
+    #[cfg(not(target_os = "macos"))]
+    true
+}
+
+/// Requests physical-console capture permission when the platform requires it.
+#[must_use]
+pub fn request_permission() -> bool {
+    #[cfg(target_os = "macos")]
+    return macos::request_permission();
+    #[cfg(not(target_os = "macos"))]
+    true
+}

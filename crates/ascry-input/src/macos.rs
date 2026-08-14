@@ -24,6 +24,11 @@ impl MacOsInput {
         if display.is_some() {
             return Err("named displays are not implemented by the macOS input backend".into());
         }
+        if !permission_granted() {
+            return Err(
+                "macOS denied remote control; grant Accessibility permission to Ascry".into(),
+            );
+        }
         let source = CGEventSource::new(CGEventSourceStateID::HIDSystemState)
             .map_err(|()| "macOS could not create an input event source")?;
         let position = CGEvent::new(source.clone())
@@ -74,6 +79,14 @@ impl MacOsInput {
         event.post(CGEventTapLocation::HID);
         Ok(())
     }
+}
+
+pub(super) fn permission_granted() -> bool {
+    objc2_core_graphics::CGPreflightPostEventAccess()
+}
+
+pub(super) fn request_permission() -> bool {
+    objc2_core_graphics::CGRequestPostEventAccess()
 }
 
 impl InputInjector for MacOsInput {
@@ -140,6 +153,17 @@ impl InputInjector for MacOsInput {
             self.post_button(button, false)?;
         }
         Ok(())
+    }
+
+    fn pointer_position(&self) -> Result<Option<(i32, i32)>, Box<dyn Error>> {
+        let position = CGEvent::new(self.source.clone())
+            .map_err(|()| "macOS could not read the pointer position")?
+            .location();
+        #[allow(
+            clippy::cast_possible_truncation,
+            reason = "macOS display coordinates are bounded far below the i32 range"
+        )]
+        Ok(Some((position.x.round() as i32, position.y.round() as i32)))
     }
 
     fn paste_text(&mut self, text: &str) -> Result<(), Box<dyn Error>> {

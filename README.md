@@ -76,7 +76,9 @@ The resulting `dist/Ascry-macos-universal.zip` can be moved to another Mac,
 unzipped, and dragged into Applications. Because this preview is not notarized,
 macOS may require the first launch through **Control-click → Open**.
 Choosing **Allow access to this Mac** installs and starts the per-user host
-automatically; a separate terminal installation is not required.
+automatically; a separate terminal installation is not required. On macOS,
+Ascry verifies Screen Recording and Accessibility permission first and does not
+claim the computer is ready to leave until both viewing and control are allowed.
 
 The current prototype streams independently decodable QOI frames over a
 versioned, receiver-paced protocol inside a mutually identified Noise XX
@@ -180,7 +182,8 @@ downloaded binary—not the installed copy:
 ```
 
 The updater copies beside the destination, executes that exact staged binary as
-a smoke test, and atomically replaces the installed file only after it passes.
+a non-GUI platform smoke test, and atomically replaces the installed file only
+after it passes.
 Before changing the shared binary, `upgrade-host` verifies that the systemd,
 launchd, or Windows scheduled-task host is actually registered and running; a
 client-only installation therefore remains untouched. It then restarts that

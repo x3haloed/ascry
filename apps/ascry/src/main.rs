@@ -40,6 +40,15 @@ fn main() {
             }
             return;
         }
+        Some(command) if command == std::ffi::OsStr::new("platform-probe") => {
+            let platform = ascry_core::Platform::current().expect("desktop platform is supported");
+            let capabilities = ascry_core::DesktopCapabilities::implemented(platform);
+            println!("Ascry platform probe");
+            println!("platform: {}", capabilities.platform);
+            println!("host: {}", capabilities.can_host);
+            println!("client: {}", capabilities.can_connect);
+            return;
+        }
         Some(command) if command == std::ffi::OsStr::new("capture") => {
             let output = arguments.next().unwrap_or_else(|| "ascry-frame.ppm".into());
             if let Err(error) = capture(Path::new(&output)) {

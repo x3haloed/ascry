@@ -14,7 +14,21 @@ pub(super) fn open(display: Option<&str>) -> Result<Box<dyn CaptureSource>, Box<
     if display.is_some() {
         return Err("named displays are not implemented by the macOS capture backend".into());
     }
+    if !permission_granted() {
+        return Err(
+            "macOS denied display capture; grant Screen & System Audio Recording permission to Ascry"
+                .into(),
+        );
+    }
     Ok(Box::new(CoreGraphicsCapture))
+}
+
+pub(super) fn permission_granted() -> bool {
+    objc2_core_graphics::CGPreflightScreenCaptureAccess()
+}
+
+pub(super) fn request_permission() -> bool {
+    objc2_core_graphics::CGRequestScreenCaptureAccess()
 }
 
 impl CaptureSource for CoreGraphicsCapture {

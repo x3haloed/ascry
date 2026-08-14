@@ -90,3 +90,21 @@ pub fn open_physical_console(
         Err("physical-console input is not implemented on this platform".into())
     }
 }
+
+/// Reports whether the current process may inject physical-console input.
+#[must_use]
+pub fn permission_granted() -> bool {
+    #[cfg(target_os = "macos")]
+    return macos::permission_granted();
+    #[cfg(not(target_os = "macos"))]
+    true
+}
+
+/// Requests physical-console input permission when the platform requires it.
+#[must_use]
+pub fn request_permission() -> bool {
+    #[cfg(target_os = "macos")]
+    return macos::request_permission();
+    #[cfg(not(target_os = "macos"))]
+    true
+}
