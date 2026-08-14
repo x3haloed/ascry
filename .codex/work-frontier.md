@@ -56,6 +56,9 @@ A person can use Ascry to access and manage their own computers from elsewhereâ€
 - **Invariant:** Ascry does not present a computer as ready for unattended access until the host has verified every local permission required for both viewing and control.
   **Evidence:** A live Mac host was paired and network-reachable but initially exposed only its wallpaper until Screen Recording was granted, then remained uncontrollable without separate input permission; either omission would strand a traveling user away from the physical machine.
 
+- **Invariant:** The remote desktop remains legible and operable when host and client displays differ substantially in resolution or pixel density.
+  **Evidence:** During a real MacBook-to-Mac-mini session, a post-login prompt on the higher-resolution host was too small in the viewer for the owner to read, preventing them from identifying the action they had just taken.
+
 ## Prediction errors
 
 ### Ad-hoc macOS upgrades invalidate host permissions
