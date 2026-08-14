@@ -409,13 +409,27 @@ pub fn install(config_path: &Path) -> Result<(), Box<dyn Error>> {
         return Err("unattended host installation is not implemented on this platform".into());
     }
 
-    #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+    #[cfg(target_os = "macos")]
     {
         let config_path = config_path.canonicalize()?;
         let _config = super::host_config::load(&config_path)?;
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        let binary = std::env::current_exe()?.canonicalize()?;
+        let _app = macos_app_bundle(&binary)?;
+        crate::macos_login::register()?;
+        retire_legacy_macos_launch_agent()?;
+        println!("installed_binary: {}", binary.display());
+        println!("installed_service: macOS Login Items");
+        println!("Ascry will start when this user logs in");
+        Ok(())
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
+    {
+        let config_path = config_path.canonicalize()?;
+        let _config = super::host_config::load(&config_path)?;
+        #[cfg(target_os = "linux")]
         let home = std::env::var_os("HOME").ok_or("HOME is not available")?;
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        #[cfg(target_os = "linux")]
         let home = PathBuf::from(home);
         let source_binary = std::env::current_exe()?.canonicalize()?;
 
@@ -429,19 +443,6 @@ pub fn install(config_path: &Path) -> Result<(), Box<dyn Error>> {
                 service,
                 contents,
                 "Run: systemctl --user daemon-reload && systemctl --user enable --now ascry-host.service".to_owned(),
-            )
-        };
-
-        #[cfg(target_os = "macos")]
-        let (binary_path, service_path, service_contents, activation) = {
-            let binary = source_binary.clone();
-            let service = home.join("Library/LaunchAgents/com.ascry.host.plist");
-            let contents = render_launchd(&binary, &config_path)?;
-            (
-                binary,
-                service,
-                contents,
-                "Log out and back in, or run: launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.ascry.host.plist".to_owned(),
             )
         };
 
@@ -476,7 +477,26 @@ pub fn install(config_path: &Path) -> Result<(), Box<dyn Error>> {
     }
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+#[cfg(target_os = "macos")]
+fn retire_legacy_macos_launch_agent() -> Result<(), Box<dyn Error>> {
+    let uid = Command::new("id").arg("-u").output()?;
+    if !uid.status.success() {
+        return Err("could not determine the current macOS user id".into());
+    }
+    let uid = String::from_utf8(uid.stdout)?;
+    let target = format!("gui/{}/com.ascry.host", uid.trim());
+    let _ = Command::new("launchctl")
+        .args(["bootout", &target])
+        .output();
+    let home = PathBuf::from(std::env::var_os("HOME").ok_or("HOME is not available")?);
+    let legacy = home.join("Library/LaunchAgents/com.ascry.host.plist");
+    if legacy.exists() {
+        fs::remove_file(legacy)?;
+    }
+    Ok(())
+}
+
+#[cfg(any(target_os = "linux", target_os = "windows", test))]
 fn install_or_update_host_binary(source: &Path, destination: &Path) -> Result<(), Box<dyn Error>> {
     if !destination.exists() {
         return install_or_reuse_binary(source, destination);
@@ -535,7 +555,7 @@ fn write_new_file(path: &Path, contents: &[u8]) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+#[cfg(any(target_os = "linux", target_os = "windows"))]
 fn write_or_update_file(path: &Path, contents: &[u8]) -> Result<(), Box<dyn Error>> {
     if !path.exists() {
         return write_new_file(path, contents);
@@ -673,15 +693,24 @@ fn systemd_quote(value: &str) -> Result<String, Box<dyn Error>> {
 }
 
 #[cfg(any(target_os = "macos", test))]
-fn render_launchd(binary: &Path, config: &Path) -> Result<String, Box<dyn Error>> {
-    let binary = xml_escape(path_text(binary)?)?;
-    let config = xml_escape(path_text(config)?)?;
-    Ok(format!(
-        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n  <key>Label</key><string>com.ascry.host</string>\n  <key>ProgramArguments</key>\n  <array>\n    <string>{binary}</string>\n    <string>serve-config</string>\n    <string>{config}</string>\n  </array>\n  <key>RunAtLoad</key><true/>\n  <key>KeepAlive</key><true/>\n  <key>ProcessType</key><string>Interactive</string>\n</dict>\n</plist>\n"
-    ))
+fn macos_app_bundle(binary: &Path) -> Result<&Path, Box<dyn Error>> {
+    let macos = binary.parent().ok_or("macOS executable has no parent")?;
+    let contents = macos
+        .parent()
+        .ok_or("macOS executable is not inside Contents")?;
+    let app = contents
+        .parent()
+        .ok_or("macOS executable is not inside an app bundle")?;
+    if macos.file_name().and_then(|name| name.to_str()) != Some("MacOS")
+        || contents.file_name().and_then(|name| name.to_str()) != Some("Contents")
+        || app.extension().and_then(|extension| extension.to_str()) != Some("app")
+    {
+        return Err("on macOS, install-host must be run from an Ascry .app bundle".into());
+    }
+    Ok(app)
 }
 
-#[cfg(any(target_os = "macos", target_os = "windows", test))]
+#[cfg(any(target_os = "windows", test))]
 fn xml_escape(value: &str) -> Result<String, Box<dyn Error>> {
     if value.contains(['\0']) {
         return Err("service paths cannot contain NUL".into());
@@ -721,16 +750,12 @@ fn windows_task_path(path: &Path) -> Result<&str, Box<dyn Error>> {
 #[cfg(test)]
 mod tests {
     use std::fs;
-    #[cfg(target_os = "macos")]
-    use std::io::Write as _;
     use std::path::Path;
-    #[cfg(target_os = "macos")]
-    use std::process::{Command, Stdio};
 
     use super::{
         install_or_update_host_binary, launcher_slug, render_cmd_launcher, render_command_launcher,
-        render_desktop_launcher, render_launchd, render_systemd, render_task_scheduler,
-        replace_atomically, validate_launcher_name,
+        render_desktop_launcher, render_systemd, render_task_scheduler, replace_atomically,
+        validate_launcher_name,
     };
 
     #[test]
@@ -817,13 +842,13 @@ mod tests {
 
     #[test]
     fn service_definitions_quote_paths_without_shells() {
-        let binary = Path::new("/Users/Owner Name/Ascry & tools/ascry");
+        let binary = Path::new("/Users/Owner Name/Ascry & tools.app/Contents/MacOS/ascry");
         let config = Path::new("/Users/Owner Name/.config/ascry/host.conf");
         let systemd = render_systemd(binary, config).unwrap();
-        assert!(systemd.contains("ExecStart=\"/Users/Owner Name/Ascry & tools/ascry\""));
-        let launchd = render_launchd(binary, config).unwrap();
-        assert!(launchd.contains("Ascry &amp; tools/ascry"));
-        assert!(!launchd.contains("/bin/sh"));
+        assert!(
+            systemd
+                .contains("ExecStart=\"/Users/Owner Name/Ascry & tools.app/Contents/MacOS/ascry\"")
+        );
     }
 
     #[test]
@@ -847,28 +872,5 @@ mod tests {
         ));
         assert!(!task.contains("<UserId>SYSTEM</UserId>"));
         assert!(!task.contains("<Password>"));
-    }
-
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn launchd_definition_is_a_valid_property_list() {
-        let plist = render_launchd(
-            Path::new("/Applications/Ascry/ascry"),
-            Path::new("/Users/owner/.config/ascry/host.conf"),
-        )
-        .unwrap();
-        let mut child = Command::new("plutil")
-            .args(["-lint", "-"])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .spawn()
-            .unwrap();
-        child
-            .stdin
-            .take()
-            .unwrap()
-            .write_all(plist.as_bytes())
-            .unwrap();
-        assert!(child.wait().unwrap().success());
     }
 }

@@ -58,6 +58,13 @@ A person can use Ascry to access and manage their own computers from elsewhereâ€
 
 ## Prediction errors
 
+### Ad-hoc macOS upgrades invalidate host permissions
+
+- **Expected:** Replacing Ascry.app at the same installed path with a new ad-hoc-signed build that has the same bundle identifier preserves its Screen Recording and Accessibility authorization.
+- **Observed:** The permissioned GUI-owned host listened successfully, but replacing it with the next packaged build left the new GUI process running without a listener because permission preflight failed again.
+- **Uncertain:** Whether a stable explicit designated requirement or a persistent local signing identity can preserve TCC authorization across unsigned Beta upgrades.
+- **Evidence:** PID 43984 hosted successfully after permission grant; after installing the next package, PIDs 44334 and 44372 ran from the same app path but neither bound port 4949.
+
 <!--
 Keep only material, unresolved disagreements with reality.
 

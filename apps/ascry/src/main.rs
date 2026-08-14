@@ -9,6 +9,8 @@ mod gui;
 mod hardware;
 mod host_config;
 mod identity;
+#[cfg(target_os = "macos")]
+mod macos_login;
 mod nearby;
 mod network;
 mod pairing;
@@ -47,6 +49,15 @@ fn main() {
             println!("platform: {}", capabilities.platform);
             println!("host: {}", capabilities.can_host);
             println!("client: {}", capabilities.can_connect);
+            return;
+        }
+        #[cfg(target_os = "macos")]
+        Some(command) if command == std::ffi::OsStr::new("register-login-item") => {
+            if let Err(error) = macos_login::register() {
+                eprintln!("login item registration failed: {error}");
+                std::process::exit(1);
+            }
+            println!("login_item_registered: true");
             return;
         }
         Some(command) if command == std::ffi::OsStr::new("capture") => {
@@ -450,38 +461,7 @@ fn main() {
             let Some(config_path) = arguments.next() else {
                 exit_with_usage("serve-config requires CONFIG_PATH");
             };
-            let result = host_config::load(Path::new(&config_path)).and_then(|config| {
-                if let Some(frames) = config.startup_capture_conversion_frames {
-                    let report = hardware::capture_conversion_report(frames)?;
-                    println!("startup capture conversion diagnostic\n{report}");
-                    if let Some(log_path) = &config.log_path {
-                        let mut log = std::fs::OpenOptions::new()
-                            .create(true)
-                            .append(true)
-                            .open(log_path)?;
-                        writeln!(log, "startup capture conversion diagnostic\n{report}")?;
-                        log.flush()?;
-                    }
-                }
-                let identity = identity::load(&config.identity_path)?;
-                let authorized_clients: Vec<_> = config
-                    .authorized_clients
-                    .iter()
-                    .map(|client| stream::AuthorizedPeer {
-                        name: &client.name,
-                        key: &client.key,
-                    })
-                    .collect();
-                stream::serve(
-                    &config.bind_address,
-                    config.target_fps,
-                    &identity,
-                    &authorized_clients,
-                    config.display.as_deref(),
-                    config.log_path.as_deref(),
-                    config.media_mode,
-                )
-            });
+            let result = serve_config(Path::new(&config_path));
             if let Err(error) = result {
                 eprintln!("host failed: {error}");
                 std::process::exit(1);
@@ -951,6 +931,40 @@ fn main() {
             std::process::exit(2);
         }
     }
+}
+
+pub(crate) fn serve_config(config_path: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    let config = host_config::load(config_path)?;
+    if let Some(frames) = config.startup_capture_conversion_frames {
+        let report = hardware::capture_conversion_report(frames)?;
+        println!("startup capture conversion diagnostic\n{report}");
+        if let Some(log_path) = &config.log_path {
+            let mut log = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(log_path)?;
+            writeln!(log, "startup capture conversion diagnostic\n{report}")?;
+            log.flush()?;
+        }
+    }
+    let identity = identity::load(&config.identity_path)?;
+    let authorized_clients: Vec<_> = config
+        .authorized_clients
+        .iter()
+        .map(|client| stream::AuthorizedPeer {
+            name: &client.name,
+            key: &client.key,
+        })
+        .collect();
+    stream::serve(
+        &config.bind_address,
+        config.target_fps,
+        &identity,
+        &authorized_clients,
+        config.display.as_deref(),
+        config.log_path.as_deref(),
+        config.media_mode,
+    )
 }
 
 fn exit_with_usage(message: &str) -> ! {

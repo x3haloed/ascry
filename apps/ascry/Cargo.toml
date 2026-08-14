@@ -22,6 +22,8 @@ mdns-sd = "0.21.0"
 [target.'cfg(target_os = "macos")'.dependencies]
 core-graphics = { version = "0.25.0", features = ["highsierra"] }
 minifb = { version = "0.28.0", default-features = false }
+objc2 = "0.6.4"
+objc2-foundation = { version = "0.3.2", features = ["NSError"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 minifb = { version = "0.28.0", default-features = false, features = ["x11"] }

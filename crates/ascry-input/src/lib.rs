@@ -5,6 +5,12 @@ use std::error::Error;
 use ascry_protocol::InputEvent;
 
 #[cfg(target_os = "macos")]
+use std::sync::atomic::{AtomicBool, Ordering};
+
+#[cfg(target_os = "macos")]
+static MACOS_PERMISSION_ESTABLISHED: AtomicBool = AtomicBool::new(false);
+
+#[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "windows")]
 mod windows;
@@ -95,9 +101,22 @@ pub fn open_physical_console(
 #[must_use]
 pub fn permission_granted() -> bool {
     #[cfg(target_os = "macos")]
-    return macos::permission_granted();
+    return MACOS_PERMISSION_ESTABLISHED.load(Ordering::Acquire) || macos::permission_granted();
     #[cfg(not(target_os = "macos"))]
     true
+}
+
+/// Establishes macOS input authorization from the application main thread.
+///
+/// macOS can report a different result when this TCC query originates from a
+/// background worker. Call this after the application runtime is initialized
+/// and before starting the host worker.
+#[cfg(target_os = "macos")]
+#[must_use]
+pub fn establish_permission_context() -> bool {
+    let granted = macos::permission_granted();
+    MACOS_PERMISSION_ESTABLISHED.store(granted, Ordering::Release);
+    granted
 }
 
 /// Requests physical-console input permission when the platform requires it.

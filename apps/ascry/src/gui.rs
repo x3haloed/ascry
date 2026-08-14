@@ -24,7 +24,9 @@ pub fn run() -> Result<(), Box<dyn Error>> {
         options,
         Box::new(|context| {
             configure_style(&context.egui_ctx);
-            Ok(Box::new(AscryApp::new()))
+            let app = AscryApp::new();
+            app.start_configured_host();
+            Ok(Box::new(app))
         }),
     )?;
     Ok(())
@@ -98,12 +100,20 @@ struct AscryApp {
 impl AscryApp {
     fn new() -> Self {
         let root = application_data_dir();
+        let screen = if root.join("host-setup-pending").exists() {
+            Screen::HostReadiness {
+                capture_requested: false,
+                input_requested: false,
+            }
+        } else {
+            Screen::Home
+        };
         let _ = migrate_legacy_profile(&root);
         let (events_tx, events_rx) = mpsc::channel();
         let computers = remembered_computers(&root);
         Self {
             root,
-            screen: Screen::Home,
+            screen,
             computers,
             events_tx,
             events_rx,
@@ -111,6 +121,25 @@ impl AscryApp {
             discovery_stop: None,
         }
     }
+
+    #[cfg(target_os = "macos")]
+    fn start_configured_host(&self) {
+        let config = self.root.join("host.conf");
+        if !config.exists()
+            || !ascry_capture::permission_granted()
+            || !ascry_input::establish_permission_context()
+        {
+            return;
+        }
+        std::thread::spawn(move || {
+            if let Err(error) = crate::serve_config(&config) {
+                eprintln!("configured host stopped: {error}");
+            }
+        });
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn start_configured_host(&self) {}
 
     fn receive_events(&mut self, context: &egui::Context) {
         while let Ok(event) = self.events_rx.try_recv() {
@@ -270,6 +299,7 @@ impl AscryApp {
     }
 
     fn begin_host_setup(&mut self, context: &egui::Context) {
+        let _ = std::fs::write(self.root.join("host-setup-pending"), b"");
         self.screen = Screen::HostReadiness {
             capture_requested: false,
             input_requested: false,
@@ -288,6 +318,7 @@ impl AscryApp {
         let capture_ready = ascry_capture::permission_granted();
         let input_ready = ascry_input::permission_granted();
         if capture_ready && input_ready {
+            let _ = std::fs::remove_file(self.root.join("host-setup-pending"));
             self.start_host_pairing(context);
             return;
         }
@@ -464,6 +495,20 @@ impl AscryApp {
                         capture_requested: capture_ready,
                         input_requested: input_ready,
                     };
+                }
+                #[cfg(target_os = "macos")]
+                if !capture_ready || !input_ready {
+                    ui.label(
+                        "After turning the requested permission on, restart Ascry to continue.",
+                    );
+                    if ui.button("Restart Ascry to continue").clicked()
+                        && let Err(error) = crate::macos_login::restart_application()
+                    {
+                        self.screen = Screen::Problem {
+                            title: "Couldn’t restart Ascry".into(),
+                            detail: error.to_string(),
+                        };
+                    }
                 }
                 ui.label("Ascry will continue automatically when both are allowed.");
             }

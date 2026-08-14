@@ -24,7 +24,7 @@ impl MacOsInput {
         if display.is_some() {
             return Err("named displays are not implemented by the macOS input backend".into());
         }
-        if !permission_granted() {
+        if !crate::permission_granted() {
             return Err(
                 "macOS denied remote control; grant Accessibility permission to Ascry".into(),
             );
