@@ -34,6 +34,10 @@ pub fn restart_application() -> Result<(), Box<dyn Error>> {
         .and_then(Path::parent)
         .filter(|path| path.extension().and_then(|extension| extension.to_str()) == Some("app"))
         .ok_or("Ascry is not running from an app bundle")?;
-    Command::new("/usr/bin/open").arg("-n").arg(app).spawn()?;
+    Command::new("/usr/bin/open")
+        .arg("-n")
+        .arg(app)
+        .args(["--args", "gui"])
+        .spawn()?;
     std::process::exit(0);
 }
