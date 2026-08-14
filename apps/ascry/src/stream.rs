@@ -36,6 +36,8 @@ const SESSION_IO_TIMEOUT: Duration = Duration::from_secs(15);
 const STATUS_SURFACE_WIDTH: usize = 960;
 #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
 const STATUS_SURFACE_HEIGHT: usize = 540;
+#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
+const MATCH_HOST_ASPECT_MENU_ID: usize = 1;
 const DEFAULT_VIDEO_BITRATE_BPS: u32 = 20_000_000;
 const DEFAULT_VIDEO_BITRATE_KBPS: u32 = DEFAULT_VIDEO_BITRATE_BPS / 1_000;
 
@@ -1264,21 +1266,62 @@ pub fn view_reconnecting(
 
 #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
 fn open_viewer_window(title: &str) -> Result<minifb::Window, Box<dyn Error>> {
-    let mut window = minifb::Window::new(
-        title,
-        STATUS_SURFACE_WIDTH,
-        STATUS_SURFACE_HEIGHT,
-        minifb::WindowOptions {
-            resize: true,
-            ..minifb::WindowOptions::default()
-        },
-    )?;
+    let mut window = open_sized_viewer_window(title, STATUS_SURFACE_WIDTH, STATUS_SURFACE_HEIGHT)?;
     window.update_with_buffer(
         &vec![0x10_10_18; STATUS_SURFACE_WIDTH * STATUS_SURFACE_HEIGHT],
         STATUS_SURFACE_WIDTH,
         STATUS_SURFACE_HEIGHT,
     )?;
     Ok(window)
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
+fn open_sized_viewer_window(
+    title: &str,
+    width: usize,
+    height: usize,
+) -> Result<minifb::Window, Box<dyn Error>> {
+    let mut window = minifb::Window::new(
+        title,
+        width,
+        height,
+        minifb::WindowOptions {
+            resize: true,
+            ..minifb::WindowOptions::default()
+        },
+    )?;
+    let mut view_menu = minifb::Menu::new("View")?;
+    view_menu
+        .add_item("Match Host Aspect Ratio", MATCH_HOST_ASPECT_MENU_ID)
+        .build();
+    window.add_menu(&view_menu);
+    Ok(window)
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
+fn closest_matching_aspect_size(
+    window_width: usize,
+    window_height: usize,
+    frame_width: usize,
+    frame_height: usize,
+) -> (usize, usize) {
+    let height_for_width = window_width
+        .saturating_mul(frame_height)
+        .saturating_add(frame_width / 2)
+        .checked_div(frame_width)
+        .unwrap_or(window_height)
+        .max(1);
+    let width_for_height = window_height
+        .saturating_mul(frame_width)
+        .saturating_add(frame_height / 2)
+        .checked_div(frame_height)
+        .unwrap_or(window_width)
+        .max(1);
+    if height_for_width.abs_diff(window_height) <= width_for_height.abs_diff(window_width) {
+        (window_width, height_for_width)
+    } else {
+        (width_for_height, window_height)
+    }
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
@@ -1319,8 +1362,6 @@ fn view_attempt(
 ) -> Result<(), Box<dyn Error>> {
     use std::collections::{HashSet, VecDeque};
 
-    use minifb::{Window, WindowOptions};
-
     let stream = crate::network::connect(address)?;
     stream.set_nodelay(true)?;
     stream.set_read_timeout(Some(SESSION_IO_TIMEOUT))?;
@@ -1328,8 +1369,9 @@ fn view_attempt(
     let mut channel = SecureChannel::connect(stream, identity)?;
     channel.require_remote(expected_host)?;
     let selection = negotiate_media(&mut channel, 60)?;
+    let mut current_title = String::from("Ascry — connected — waiting for desktop");
     if let Some(window) = window.as_mut() {
-        window.set_title("Ascry — connected — waiting for desktop");
+        window.set_title(&current_title);
     }
     let mut frame_request = Vec::new();
     let mut cadence = if selection.mode == MediaMode::H264 {
@@ -1386,14 +1428,10 @@ fn view_attempt(
         }
 
         if window.is_none() {
-            *window = Some(Window::new(
+            *window = Some(open_sized_viewer_window(
                 "Ascry — physical console",
                 usize::from(header.width),
                 usize::from(header.height),
-                WindowOptions {
-                    resize: true,
-                    ..WindowOptions::default()
-                },
             )?);
         }
         apply_decoded_update(&mut display_pixels, header.width, header.height, update)?;
@@ -1418,6 +1456,7 @@ fn view_attempt(
             usize::from(header.width),
             usize::from(header.height),
         )?;
+        let match_host_aspect = active_window.is_menu_pressed() == Some(MATCH_HOST_ASPECT_MENU_ID);
         let is_active = active_window.is_active();
         if !is_active && was_active {
             send_input(&mut channel, InputEvent::ReleaseAll)?;
@@ -1480,16 +1519,25 @@ fn view_attempt(
                 f64::from(header.encode_micros) / 1_000.0,
                 request_to_render.as_secs_f64() * 1_000.0,
             );
-            active_window.set_title(&viewer_title(
-                fps,
-                updates_per_second,
-                cadence.target_fps(),
-                megabits,
-            ));
+            current_title = viewer_title(fps, updates_per_second, cadence.target_fps(), megabits);
+            active_window.set_title(&current_title);
             interval_started = Instant::now();
             interval_frames = 0;
             interval_updates = 0;
             interval_megabits = 0.0;
+        }
+        if match_host_aspect {
+            let (window_width, window_height) = active_window.get_size();
+            let position = active_window.get_position();
+            let (width, height) = closest_matching_aspect_size(
+                window_width,
+                window_height,
+                usize::from(header.width),
+                usize::from(header.height),
+            );
+            let mut replacement = open_sized_viewer_window(&current_title, width, height)?;
+            replacement.set_position(position.0, position.1);
+            *window = Some(replacement);
         }
     }
 }
@@ -1849,7 +1897,26 @@ pub fn view(
 
 #[cfg(test)]
 mod tests {
-    use super::{ascii_key, host_target_bitrate_bps, paste_shortcut_pressed, viewer_title};
+    use super::{
+        ascii_key, closest_matching_aspect_size, host_target_bitrate_bps, paste_shortcut_pressed,
+        viewer_title,
+    };
+
+    #[test]
+    fn aspect_snap_changes_the_closest_window_dimension() {
+        assert_eq!(
+            closest_matching_aspect_size(1_000, 700, 1_920, 1_080),
+            (1_000, 563)
+        );
+        assert_eq!(
+            closest_matching_aspect_size(800, 600, 1_280, 1_024),
+            (800, 640)
+        );
+        assert_eq!(
+            closest_matching_aspect_size(960, 540, 1_920, 1_080),
+            (960, 540)
+        );
+    }
 
     #[test]
     fn native_paste_shortcut_requires_v_and_the_platform_modifier() {
