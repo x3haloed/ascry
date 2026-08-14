@@ -1,6 +1,10 @@
 use std::error::Error;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 use std::time::Duration;
 
 use eframe::egui::{self, Align, Color32, Layout, RichText};
@@ -78,6 +82,7 @@ struct AscryApp {
     events_tx: Sender<Event>,
     events_rx: Receiver<Event>,
     host_decision: Option<Sender<bool>>,
+    discovery_stop: Option<Arc<AtomicBool>>,
 }
 
 impl AscryApp {
@@ -92,13 +97,19 @@ impl AscryApp {
             events_tx,
             events_rx,
             host_decision: None,
+            discovery_stop: None,
         }
     }
 
     fn receive_events(&mut self, context: &egui::Context) {
         while let Ok(event) = self.events_rx.try_recv() {
             match event {
-                Event::Discovered(Ok(computers)) => self.screen = Screen::Nearby(computers),
+                Event::Discovered(Ok(computers))
+                    if matches!(self.screen, Screen::Discovering | Screen::Nearby(_)) =>
+                {
+                    self.screen = Screen::Nearby(computers);
+                }
+                Event::Discovered(Ok(_)) => {}
                 Event::Discovered(Err(detail)) => {
                     self.screen = Screen::Problem {
                         title: "Nearby search didn’t work".into(),
@@ -139,15 +150,32 @@ impl AscryApp {
     }
 
     fn start_discovery(&mut self, context: &egui::Context) {
+        self.stop_discovery();
         self.screen = Screen::Discovering;
         let sender = self.events_tx.clone();
         let context = context.clone();
+        let stop = Arc::new(AtomicBool::new(false));
+        self.discovery_stop = Some(Arc::clone(&stop));
         std::thread::spawn(move || {
-            let result =
-                crate::nearby::discover(Duration::from_secs(3)).map_err(|error| error.to_string());
-            let _ = sender.send(Event::Discovered(result));
-            context.request_repaint();
+            while !stop.load(Ordering::Acquire) {
+                let result = crate::nearby::discover(Duration::from_secs(2))
+                    .map_err(|error| error.to_string());
+                let failed = result.is_err();
+                if sender.send(Event::Discovered(result)).is_err() {
+                    break;
+                }
+                context.request_repaint();
+                if failed {
+                    break;
+                }
+            }
         });
+    }
+
+    fn stop_discovery(&mut self) {
+        if let Some(stop) = self.discovery_stop.take() {
+            stop.store(true, Ordering::Release);
+        }
     }
 
     fn start_client_pairing(
@@ -155,6 +183,7 @@ impl AscryApp {
         context: &egui::Context,
         computer: &crate::nearby::NearbyComputer,
     ) {
+        self.stop_discovery();
         let profile = unique_profile_path(&self.root, &computer.name);
         let device_name = local_device_name();
         let sender = self.events_tx.clone();
@@ -189,6 +218,7 @@ impl AscryApp {
     }
 
     fn start_host_pairing(&mut self, context: &egui::Context) {
+        self.stop_discovery();
         self.screen = Screen::HostWaiting;
         let root = self.root.clone();
         let sender = self.events_tx.clone();
@@ -257,6 +287,15 @@ impl eframe::App for AscryApp {
     }
 }
 
+impl Drop for AscryApp {
+    fn drop(&mut self) {
+        self.stop_discovery();
+        if let Some(decision) = self.host_decision.take() {
+            let _ = decision.send(false);
+        }
+    }
+}
+
 impl AscryApp {
     #[allow(
         clippy::too_many_lines,
@@ -316,9 +355,13 @@ impl AscryApp {
             Screen::Nearby(computers) => {
                 ui.heading("Choose your computer");
                 if computers.is_empty() {
-                    ui.label("No computers appeared yet.");
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label("Still looking…");
+                    });
+                    ui.label("Start Ascry on the other computer whenever you’re ready.");
                 } else {
-                    ui.label("Computers ready to allow access appear here.");
+                    ui.label("Ascry will keep looking for computers ready to allow access.");
                 }
                 ui.add_space(16.0);
                 let mut selected = None;
@@ -335,11 +378,17 @@ impl AscryApp {
                     let computer = computers.remove(index);
                     self.start_client_pairing(context, &computer);
                 } else if invitation_clicked {
+                    self.stop_discovery();
                     self.screen = Screen::Problem {
                         title: "One-time invitations are coming next".into(),
                         detail: "Nearby pairing is the supported graphical path in this slice."
                             .into(),
                     };
+                }
+                ui.add_space(10.0);
+                if ui.link("Back").clicked() {
+                    self.stop_discovery();
+                    self.screen = Screen::Home;
                 }
             }
             Screen::ClientVerification { computer, phrase } => {
