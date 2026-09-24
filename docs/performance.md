@@ -691,3 +691,21 @@ then returned a visually inspected, legible 2560×1440 desktop image with only
 probe also completed, and the host remained listening after disconnect. This
 verifies display wake, capture, and pointer control for the updated installed
 Mac mini host. The broader frame-pacing and performance goals remain open.
+
+With the updated host installed and the desktop awake, a fresh 240-frame LAN
+benchmark delivered 15.06 fps at 2560×1440. Frame interval p50/p95/max was
+62.97/76.13/158.68 ms; capture p50/p95 was 41.89/47.96 ms and encode p50/p95
+was 8.27/20.25 ms. Only 15 frames changed, so this is a mostly static desktop
+measurement, not a controlled interactive-motion result.
+
+A local 3024×1964 Core Graphics experiment on one captured image compared
+copying its BGRA provider bytes directly with the current color-managed
+`CGContextDrawImage` path. Direct conversion took about 4–6 ms versus roughly
+32–61 ms for the draw, but it did not reproduce the current pixels: mean
+absolute channel difference was about 0.6–0.7, with some channels differing
+by more than 100. The image was 8-bit, 32-bit little-endian premultiplied-first
+with padded rows. Bypassing the draw without preserving color conversion would
+trade away visual fidelity; this experiment was not deployed. The installed
+host still uses Core Graphics. The local SDK exposes ScreenCaptureKit display
+streaming from macOS 12.3, so a future stream backend needs a fallback for the
+app's declared macOS 12.0 minimum.
