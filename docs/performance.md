@@ -647,6 +647,12 @@ request-to-receive was 52.49/72.73 ms. A later 120-frame run varied to 10.34
 fps with frame-interval p50/p95/max of 63.14/146.35/274.73 ms. It had 40
 changed frames and 3.45 changed frames/s. These runs used a locked console,
 not a controlled motion workload, and do not establish interactive latency.
+With a single live `caffeinate -u -d` assertion held throughout a separate
+240-frame run, delivery was 15.89 fps with 60 changed frames (3.97 changed
+frames/s). Frame-interval p50/p95/max was 55.37/75.90/138.93 ms; capture
+p50/p95 was 33.87/36.07 ms and encode p50/p95 was 8.55/28.97 ms. This removes
+display sleep during the run as one confound but still reflects only the locked
+Mac desktop and its animation.
 
 An authenticated pointer probe did not wake the sleeping display. The probe
 also exposed that it queued two requests for Adaptive QOI, whose negotiated
