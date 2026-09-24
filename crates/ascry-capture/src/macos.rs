@@ -20,6 +20,15 @@ pub(super) fn open(display: Option<&str>) -> Result<Box<dyn CaptureSource>, Box<
                 .into(),
         );
     }
+    if std::env::var_os("ASCRY_MACOS_CAPTURE").as_deref()
+        != Some(std::ffi::OsStr::new("core-graphics"))
+    {
+        match crate::macos_sck::open() {
+            Ok(Some(capture)) => return Ok(capture),
+            Ok(None) => {}
+            Err(error) => eprintln!("ScreenCaptureKit unavailable: {error}; using Core Graphics"),
+        }
+    }
     Ok(Box::new(CoreGraphicsCapture))
 }
 

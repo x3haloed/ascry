@@ -14,6 +14,9 @@ x11rb = "0.14.0"
 core-graphics = "0.25.0"
 objc2-core-graphics = { version = "0.3.2", default-features = false, features = ["CGWindow"] }
 
+[build-dependencies]
+cc = "1.2.45"
+
 [target.'cfg(target_os = "windows")'.dependencies]
 windows = { version = "0.62.2", features = [
     "Win32_Foundation",

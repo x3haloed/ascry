@@ -262,6 +262,7 @@ version = "0.1.0"
 name = "ascry-capture"
 version = "0.1.0"
 dependencies = [
+ "cc",
  "core-graphics 0.25.0",
  "objc2-core-graphics",
  "windows 0.62.2",

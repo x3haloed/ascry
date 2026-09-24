@@ -4,6 +4,8 @@ use std::error::Error;
 
 #[cfg(target_os = "macos")]
 mod macos;
+#[cfg(target_os = "macos")]
+mod macos_sck;
 #[cfg(target_os = "windows")]
 mod windows;
 #[cfg(target_os = "linux")]

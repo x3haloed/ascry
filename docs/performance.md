@@ -709,3 +709,20 @@ trade away visual fidelity; this experiment was not deployed. The installed
 host still uses Core Graphics. The local SDK exposes ScreenCaptureKit display
 streaming from macOS 12.3, so a future stream backend needs a fallback for the
 app's declared macOS 12.0 minimum.
+
+A retained ScreenCaptureKit display backend now requests full physical pixel
+resolution, BGRA output, and sRGB conversion, then copies the latest frame to
+Ascry's RGB24 format. It is selected on macOS 12.3+ when available; the prior
+Core Graphics backend remains the fallback and can be selected explicitly with
+`ASCRY_MACOS_CAPTURE=core-graphics`. On a local 3024×1964 Retina Mac, a native
+prototype received 173 full-resolution callbacks in three seconds. The
+integrated backend returned 120 frame reads in about 0.45 seconds versus 30
+Core Graphics captures in about 1.78 seconds. ScreenCaptureKit can return the
+same retained frame more than once, so these read rates are not delivered or
+unique display fps. A captured image was visually legible; two captures taken
+sequentially through ScreenCaptureKit and Core Graphics differed by 0.814 per
+channel on average, with 0.053% of channels differing by more than 10, which
+includes desktop changes between captures. The linked framework is weak in the
+release Mach-O, preserving startup on macOS 12.0–12.2. End-to-end pacing and
+visual fidelity still need verification on the installed Mac mini host after
+its updated binary is granted macOS privacy access.
