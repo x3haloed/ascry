@@ -35,6 +35,9 @@ A person can use Ascry to access and manage their own computers from elsewhereâ€
 - **Invariant:** Ascry supports unattended access, including reconnecting after the host logs out or reboots, without a person physically present to accept the connection.
   **Evidence:** The project owner explicitly confirmed unattended access as a core capability for managing their own computers remotely.
 
+- **Invariant:** An authorized viewer can see and control the physical console when the host display was asleep before connection, without someone waking it locally.
+  **Evidence:** A live Mac mini connection authenticated and delivered frames, but 3,686,368 of 3,686,400 captured pixels were black while its display was asleep; declaring remote user activity restored a legible capture without unlocking the console.
+
 - **Invariant:** A remote connection exposes and controls the host's physical-console session; separate virtual desktop sessions are not required.
   **Evidence:** The project owner explicitly chose physical-console access rather than virtual sessions.
 
