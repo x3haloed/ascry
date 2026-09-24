@@ -324,6 +324,8 @@ fn serve_client(
         .map(|client| *client.key)
         .collect();
     channel.require_remote_any(&authorized_keys)?;
+    #[cfg(target_os = "macos")]
+    let _display_wake = crate::macos_display_power::RemoteDisplayWake::acquire()?;
     let authorized_name = authorized_clients
         .iter()
         .find(|client| client.key == channel.remote_static_key())
@@ -680,7 +682,7 @@ pub fn probe_pointer(
     Ok(())
 }
 
-/// Queues the maximum H.264 video window before sending pointer input.
+/// Queues the negotiated video window before sending pointer input.
 ///
 /// The host records how many frame requests remain in flight when it observes
 /// the physical-console pointer. This is a live interoperability diagnostic for
@@ -697,10 +699,11 @@ pub fn probe_pointer_during_video(
     let mut channel = SecureChannel::connect(stream, identity)?;
     channel.require_remote(expected_host)?;
     let selection = negotiate_media(&mut channel, 60)?;
+    let request_depth = frame_request_depth(selection.mode);
 
     let started = Instant::now();
     let mut message = Vec::new();
-    for _ in 0..2 {
+    for _ in 0..request_depth {
         write_frame_request(
             FrameRequest {
                 target_fps: selection.maximum_fps,
@@ -714,7 +717,7 @@ pub fn probe_pointer_during_video(
     write_input_event(InputEvent::PointerMove { x, y }, &mut message)?;
     channel.send(&message)?;
 
-    for _ in 0..2 {
+    for _ in 0..request_depth {
         let response = channel.receive()?;
         if message_type(&response)? != MessageType::Frame {
             return Err("host returned a non-frame response during video probe".into());
@@ -730,7 +733,7 @@ pub fn probe_pointer_during_video(
     channel.send(&message)?;
     send_disconnect(&mut channel)?;
     println!(
-        "authenticated pointer/video probe completed x={x} y={y} frames=2 elapsed_ms={:.2}",
+        "authenticated pointer/video probe completed x={x} y={y} frames={request_depth} elapsed_ms={:.2}",
         started.elapsed().as_secs_f64() * 1_000.0
     );
     Ok(())
@@ -1065,11 +1068,14 @@ pub fn benchmark(
     let mut delivery = CadenceController::new(selection.maximum_fps);
     let mut request = Vec::new();
     let mut round_trip = Vec::with_capacity(usize::from(frame_count));
+    let mut frame_intervals = Vec::with_capacity(usize::from(frame_count.saturating_sub(1)));
+    let mut previous_arrival: Option<Instant> = None;
     let mut receive_wait = Vec::with_capacity(usize::from(frame_count));
     let mut decode = Vec::with_capacity(usize::from(frame_count));
     let mut capture = Vec::with_capacity(usize::from(frame_count));
     let mut encode = Vec::with_capacity(usize::from(frame_count));
     let mut payload_megabits = 0.0;
+    let mut changed_frames = 0_u16;
     let mut first_half_payload_megabits = 0.0;
     let mut second_half_payload_megabits = 0.0;
     let started = Instant::now();
@@ -1109,7 +1115,11 @@ pub fn benchmark(
     for frame_index in 0..frame_count {
         let receive_started = Instant::now();
         let response = channel.receive()?;
-        receive_wait.push(receive_started.elapsed());
+        let arrived = Instant::now();
+        receive_wait.push(arrived.duration_since(receive_started));
+        if let Some(previous) = previous_arrival.replace(arrived) {
+            frame_intervals.push(arrived.duration_since(previous));
+        }
         let requested_at = outstanding
             .pop_front()
             .ok_or("frame arrived without an outstanding request")?;
@@ -1139,6 +1149,7 @@ pub fn benchmark(
         }
         decode.push(decode_started.elapsed());
         let changed = header.payload_length > 0;
+        changed_frames += u16::from(changed);
         if adaptation_warmup > 0 {
             adaptation_warmup -= 1;
         } else if adaptive
@@ -1182,6 +1193,7 @@ pub fn benchmark(
     }
     send_disconnect(&mut channel)?;
     round_trip.sort_unstable();
+    frame_intervals.sort_unstable();
     receive_wait.sort_unstable();
     decode.sort_unstable();
     capture.sort_unstable();
@@ -1190,6 +1202,18 @@ pub fn benchmark(
     let frames = f64::from(frame_count);
     println!("frames: {frame_count}");
     println!("delivered_fps: {:.2}", frames / elapsed.as_secs_f64());
+    println!("changed_frames: {changed_frames}");
+    println!(
+        "changed_fps: {:.2}",
+        f64::from(changed_frames) / elapsed.as_secs_f64()
+    );
+    if !frame_intervals.is_empty() {
+        print_duration_percentiles("frame_interval_ms", &frame_intervals);
+        println!(
+            "frame_interval_ms_max: {:.2}",
+            frame_intervals[frame_intervals.len() - 1].as_secs_f64() * 1_000.0
+        );
+    }
     print_duration_percentiles("capture_ms", &capture);
     print_duration_percentiles("encode_ms", &encode);
     print_duration_percentiles("request_to_receive_ms", &round_trip);

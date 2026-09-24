@@ -628,3 +628,39 @@ drag image sets passed with approximately 298,000 changed pixels per direction.
 Image inspection or independent window geometry remains necessary to establish
 that the intended window moved. Locked-console access remains unresolved:
 the per-user host captures its inactive X11 desktop, not the login greeter.
+
+## 2026-09-24: Mac mini capture and sleeping display
+
+An authenticated LAN benchmark from an Apple Silicon Mac client to the installed
+M1 Mac mini host requested 30 fps at 2560×1440 using Adaptive QOI. With the
+mini's display asleep, 240 frames arrived at 18.71 fps. Capture p50/p95 was
+31.55/32.79 ms and encode p50/p95 was 8.44/8.59 ms. An authenticated capture
+contained 3,686,368 black pixels out of 3,686,400, so this is not a usable
+desktop-performance result. The console was locked and `system_profiler`
+reported `Display Asleep: Yes`.
+
+Temporarily declaring user activity woke the display without unlocking the
+console. The next authenticated capture had 249,688 distinct colors and only
+2,329 black pixels. With the display awake, a 240-frame run delivered 17.45
+fps; capture p50/p95 was 31.30/34.97 ms, encode was 8.46/8.63 ms, and
+request-to-receive was 52.49/72.73 ms. A later 120-frame run varied to 10.34
+fps with frame-interval p50/p95/max of 63.14/146.35/274.73 ms. It had 40
+changed frames and 3.45 changed frames/s. These runs used a locked console,
+not a controlled motion workload, and do not establish interactive latency.
+
+An authenticated pointer probe did not wake the sleeping display. The probe
+also exposed that it queued two requests for Adaptive QOI, whose negotiated
+window permits one; it now uses the negotiated request depth and completed
+successfully with one request. Apple's remote-user IOKit activity assertion
+woke the display in a separate process, and the same code in a temporary
+Ascry host woke it immediately after authentication. That temporary host could
+not capture because its distinct executable lacks Accessibility permission;
+the permission-bearing installed host has not yet been replaced.
+
+A 12-second sample of the installed host during a stream found the capture
+thread spending substantial time in `CGContextDrawImage` and Core Graphics'
+vImage color conversion. Sampling perturbed that run's throughput, so its fps
+is excluded from the baseline. The current macOS capture backend uses
+`CGDisplayCreateImage`, which the macOS 27 SDK marks obsolete in favor of
+ScreenCaptureKit. Native capture modernization and controlled motion trials
+remain necessary to establish a game-capable path.

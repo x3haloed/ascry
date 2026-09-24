@@ -12,6 +12,8 @@ mod identity;
 #[cfg(target_os = "linux")]
 mod linux_console;
 #[cfg(target_os = "macos")]
+mod macos_display_power;
+#[cfg(target_os = "macos")]
 mod macos_login;
 mod nearby;
 mod network;
