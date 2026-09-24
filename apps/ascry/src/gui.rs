@@ -25,6 +25,7 @@ pub fn run() -> Result<(), Box<dyn Error>> {
         Box::new(|context| {
             configure_style(&context.egui_ctx);
             let app = AscryApp::new();
+            #[cfg(target_os = "macos")]
             app.start_configured_host();
             Ok(Box::new(app))
         }),
@@ -140,9 +141,6 @@ impl AscryApp {
             }
         });
     }
-
-    #[cfg(not(target_os = "macos"))]
-    fn start_configured_host(&self) {}
 
     fn receive_events(&mut self, context: &egui::Context) {
         while let Ok(event) = self.events_rx.try_recv() {

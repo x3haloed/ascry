@@ -108,6 +108,25 @@ fn convert_to_rgb(
     }
 
     let mut rgb = Vec::with_capacity(source.len() / bytes_per_pixel * 3);
+    // X11's usual depth-24 root image has one unused byte per pixel. Select
+    // this layout once per frame instead of unpacking and scaling three
+    // dynamically masked channels for every pixel.
+    if bits_per_pixel == 32
+        && red_mask == 0x00ff_0000
+        && green_mask == 0x0000_ff00
+        && blue_mask == 0x0000_00ff
+    {
+        if little_endian {
+            for bytes in source.chunks_exact(4) {
+                rgb.extend_from_slice(&[bytes[2], bytes[1], bytes[0]]);
+            }
+        } else {
+            for bytes in source.chunks_exact(4) {
+                rgb.extend_from_slice(&bytes[1..4]);
+            }
+        }
+        return Ok(rgb);
+    }
     for bytes in source.chunks_exact(bytes_per_pixel) {
         let mut packed = [0_u8; 4];
         if little_endian {
@@ -163,5 +182,31 @@ mod tests {
         let source = [0x00, 0xf8, 0xe0, 0x07, 0x1f, 0x00];
         let rgb = convert_to_rgb(&source, 16, true, 0xf800, 0x07e0, 0x001f).unwrap();
         assert_eq!(rgb, [255, 0, 0, 0, 255, 0, 0, 0, 255]);
+    }
+
+    #[test]
+    fn standard_layouts_match_masked_conversion_with_unused_byte_set() {
+        for little_endian in [false, true] {
+            let mut source = Vec::new();
+            let mut expected = Vec::new();
+            for value in 0..=255_u32 {
+                let pixel = 0xa500_0000 | (value << 16) | ((255 - value) << 8) | (value ^ 0x5a);
+                source.extend_from_slice(&if little_endian {
+                    pixel.to_le_bytes()
+                } else {
+                    pixel.to_be_bytes()
+                });
+                super::append_channels(pixel, &mut expected, 0x00ff_0000, 0x0000_ff00, 0xff);
+            }
+            assert_eq!(
+                convert_to_rgb(&source, 32, little_endian, 0x00ff_0000, 0x0000_ff00, 0xff).unwrap(),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_incomplete_standard_pixel() {
+        assert!(convert_to_rgb(&[0; 7], 32, true, 0x00ff_0000, 0x0000_ff00, 0xff).is_err());
     }
 }

@@ -1,0 +1,304 @@
+//! Explicit stdin control of the real viewer, for repeatable integration tests.
+//! No listener, alternate credentials, or host-side command execution is added.
+
+use std::error::Error;
+use std::fs::{self, OpenOptions};
+use std::io::{self, BufRead, Read as _, Write as _};
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::time::Instant;
+
+use ascry_protocol::{FrameHeader, InputEvent, PointerButton, write_clipboard_text};
+use serde::Deserialize;
+use serde_json::json;
+
+use super::{MessageSender, normalize_pointer, send_input};
+
+const MAX_COMMAND_BYTES: u64 = 4096;
+
+#[derive(Debug, Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+enum Command {
+    Move {
+        id: u64,
+        x: u16,
+        y: u16,
+    },
+    Button {
+        id: u64,
+        button: Button,
+        pressed: bool,
+    },
+    Key {
+        id: u64,
+        usage: u16,
+        pressed: bool,
+    },
+    Scroll {
+        id: u64,
+        horizontal: i16,
+        vertical: i16,
+    },
+    Paste {
+        id: u64,
+        text: String,
+    },
+    Capture {
+        id: u64,
+    },
+    Release {
+        id: u64,
+    },
+    Close {
+        id: u64,
+    },
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Button {
+    Left,
+    Middle,
+    Right,
+}
+
+impl Command {
+    const fn id(&self) -> u64 {
+        match *self {
+            Self::Move { id, .. }
+            | Self::Button { id, .. }
+            | Self::Key { id, .. }
+            | Self::Scroll { id, .. }
+            | Self::Paste { id, .. }
+            | Self::Capture { id }
+            | Self::Release { id }
+            | Self::Close { id } => id,
+        }
+    }
+}
+
+pub(super) struct Driver {
+    commands: Receiver<Result<Command, String>>,
+    directory: PathBuf,
+    pending_capture: Option<(u64, u64)>,
+    last_id: Option<u64>,
+    started: Instant,
+    ready: bool,
+}
+
+impl Driver {
+    pub fn start(directory: &Path) -> Result<Self, Box<dyn Error>> {
+        let mut builder = fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt as _;
+            builder.mode(0o700);
+        }
+        // A fresh directory prevents snapshots from overwriting existing data.
+        builder.create(directory)?;
+        let (sender, commands) = mpsc::sync_channel(32);
+        std::thread::spawn(move || {
+            let stdin = io::stdin();
+            let mut reader = stdin.lock();
+            loop {
+                let mut line = Vec::new();
+                match reader
+                    .by_ref()
+                    .take(MAX_COMMAND_BYTES + 1)
+                    .read_until(b'\n', &mut line)
+                {
+                    Ok(0) => break,
+                    Ok(_) if line.len() as u64 > MAX_COMMAND_BYTES => {
+                        let _ = sender.send(Err("driver command exceeds 4096 bytes".into()));
+                        break;
+                    }
+                    Ok(_) => {
+                        let parsed = serde_json::from_slice(&line).map_err(|e| e.to_string());
+                        if sender.send(parsed).is_err() {
+                            break;
+                        }
+                    }
+                    Err(e) => {
+                        let _ = sender.send(Err(e.to_string()));
+                        break;
+                    }
+                }
+            }
+        });
+        Ok(Self {
+            commands,
+            directory: directory.to_owned(),
+            pending_capture: None,
+            last_id: None,
+            started: Instant::now(),
+            ready: false,
+        })
+    }
+
+    pub fn poll(
+        &mut self,
+        sender: &mut impl MessageSender,
+        size: Option<(u16, u16)>,
+        requested: u64,
+    ) -> Result<bool, Box<dyn Error>> {
+        // One pending capture is a barrier: subsequent commands cannot alter its frame.
+        if self.pending_capture.is_some() {
+            return Ok(true);
+        }
+        for _ in 0..32 {
+            let command = match self.commands.try_recv() {
+                Ok(command) => command.map_err(|e| format!("invalid driver command: {e}"))?,
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => return Ok(false),
+            };
+            let id = command.id();
+            if self.last_id.is_some_and(|previous| id <= previous) {
+                return Err("driver command ids must increase".into());
+            }
+            self.last_id = Some(id);
+            if matches!(command, Command::Close { .. }) {
+                self.emit(json!({"event":"closing", "id":id}))?;
+                return Ok(false);
+            }
+            let (width, height) = size.ok_or("driver input requires the ready event")?;
+            let event = match command {
+                Command::Move { x, y, .. } => Some(pointer_event(x, y, width, height)?),
+                Command::Button {
+                    button, pressed, ..
+                } => Some(InputEvent::PointerButton {
+                    button: match button {
+                        Button::Left => PointerButton::Left,
+                        Button::Middle => PointerButton::Middle,
+                        Button::Right => PointerButton::Right,
+                    },
+                    pressed,
+                }),
+                Command::Key { usage, pressed, .. } => Some(InputEvent::Key { usage, pressed }),
+                Command::Scroll {
+                    horizontal,
+                    vertical,
+                    ..
+                } => Some(InputEvent::Scroll {
+                    horizontal,
+                    vertical,
+                }),
+                Command::Release { .. } => Some(InputEvent::ReleaseAll),
+                Command::Paste { text, .. } => {
+                    let mut message = Vec::new();
+                    write_clipboard_text(&text, &mut message)?;
+                    send_input(sender, InputEvent::ReleaseAll)?;
+                    sender.send(&message)?;
+                    None
+                }
+                Command::Capture { .. } => {
+                    // Frames already in flight can predate the preceding input.
+                    self.pending_capture = Some((id, requested + 1));
+                    return Ok(true);
+                }
+                Command::Close { .. } => unreachable!("handled above"),
+            };
+            if let Some(event) = event {
+                send_input(sender, event)?;
+            }
+            self.emit(json!({"event":"input_sent", "id":id}))?;
+        }
+        Ok(true)
+    }
+
+    pub fn frame(
+        &mut self,
+        sequence: u64,
+        header: &FrameHeader,
+        pixels: &[u32],
+    ) -> Result<(), Box<dyn Error>> {
+        if !self.ready {
+            self.ready = true;
+            self.emit(json!({"event":"ready", "width":header.width, "height":header.height}))?;
+        }
+        self.emit(
+            json!({"event":"frame", "sequence":sequence, "capture_us":header.capture_micros,
+            "encode_us":header.encode_micros, "payload_bytes":header.payload_length}),
+        )?;
+        if let Some((id, minimum_sequence)) = self.pending_capture {
+            if sequence >= minimum_sequence {
+                let path = self.directory.join(format!("capture-{id}.ppm"));
+                save_frame(&path, header.width, header.height, pixels)?;
+                self.pending_capture = None;
+                self.emit(json!({"event":"capture", "id":id, "sequence":sequence, "path":path}))?;
+            }
+        }
+        Ok(())
+    }
+
+    fn emit(&self, mut value: serde_json::Value) -> io::Result<()> {
+        value["elapsed_us"] = json!(self.started.elapsed().as_micros());
+        let mut stdout = io::stdout().lock();
+        writeln!(stdout, "ASCRY_DRIVER {value}")?;
+        stdout.flush()
+    }
+}
+
+fn pointer_event(x: u16, y: u16, width: u16, height: u16) -> Result<InputEvent, Box<dyn Error>> {
+    if x >= width || y >= height {
+        return Err("driver pointer is outside the received desktop".into());
+    }
+    Ok(InputEvent::PointerMove {
+        x: normalize_pointer(f32::from(x), usize::from(width), width),
+        y: normalize_pointer(f32::from(y), usize::from(height), height),
+    })
+}
+
+fn save_frame(path: &Path, width: u16, height: u16, pixels: &[u32]) -> io::Result<()> {
+    if pixels.len() != usize::from(width) * usize::from(height) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "snapshot dimensions do not match pixels",
+        ));
+    }
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.mode(0o600);
+    }
+    let mut file = io::BufWriter::new(options.open(path)?);
+    write!(file, "P6\n{width} {height}\n255\n")?;
+    for pixel in pixels {
+        file.write_all(&pixel.to_be_bytes()[1..])?;
+    }
+    file.flush()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn driver_rejects_malformed_commands_before_input() {
+        for command in [
+            r#"{"action":"move","id":1,"x":0,"y":0,"typo":1}"#,
+            r#"{"action":"button","id":1,"button":"unknown","pressed":true}"#,
+            r#"{"action":"move","id":1,"x":-1,"y":0}"#,
+        ] {
+            assert!(serde_json::from_str::<Command>(command).is_err());
+        }
+    }
+
+    #[test]
+    fn driver_uses_viewer_pointer_mapping_and_rejects_outside_coordinates() {
+        assert_eq!(
+            pointer_event(0, 0, 1024, 768).unwrap(),
+            InputEvent::PointerMove { x: 0, y: 0 }
+        );
+        assert_eq!(
+            pointer_event(1023, 767, 1024, 768).unwrap(),
+            InputEvent::PointerMove {
+                x: u16::MAX,
+                y: u16::MAX
+            }
+        );
+        assert!(pointer_event(1024, 0, 1024, 768).is_err());
+        assert!(pointer_event(0, 0, 0, 0).is_err());
+    }
+}

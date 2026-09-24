@@ -23,3 +23,6 @@ perf.data.old
 # Operating-system metadata
 .DS_Store
 Thumbs.db
+
+# Python integration-driver cache
+__pycache__/

@@ -548,3 +548,83 @@ reported the named authorization and retained the active encrypted stream.
 With the viewer focused, a touch drag moved the independently observed Linux
 physical-console pointer from `(765,273)` to `(763,248)`. This proves Windows
 client session interoperability for both viewing and remote pointer input.
+
+
+## 2026-09-05: Linux desktop recovery and viewer input scheduling
+
+The resident Linux host was reachable and authenticated the saved Mac identity,
+but capture failed with X11 authorization errors. The host service runs as
+`ascry`; that account had no graphical console session. Logging into its physical
+X11 desktop restored authenticated 1024×768 capture without changing identities
+or disabling X11 access control. This does not establish pre-login access.
+
+An installed-client baseline over the direct LAN path delivered 180 polls at
+29.24 fps on a mostly static desktop. Capture p50/p95 was 18.64/26.98 ms;
+request-to-receive p50/p95 was 33.38/44.80 ms. These measure video delivery,
+not input-to-photon latency or window-drag performance.
+
+Source inspection exposed a client-side scheduling dependency: the viewer
+received and decoded a full video message before pumping desktop events and
+forwarding input. The revised viewer receives ordered encrypted messages on a
+separate reader with bounded delivery, while its main thread checks events during
+four-millisecond video-wait intervals. It preserves incremental-frame ordering,
+releases held input on focus loss, and shuts down the reader when the viewer
+closes. The window library's internal update limiter is disabled so it does not
+add a sleep to each input-only event pump. The viewer log now reports the maximum
+input-poll gap within each reporting interval; this is scheduling telemetry,
+not measured end-to-end input latency.
+
+The revised Mac viewer displayed the live Linux desktop through the existing
+SSH loopback path. Initial steady-state reporting intervals showed maximum
+input-poll gaps of roughly 8–12 ms while video requests still took roughly
+31–57 ms. Direct-LAN baseline and SSH candidate measurements are not a controlled
+throughput comparison. Authenticated regression tests separately verify that
+control progresses while a peer withholds video and that closing the receiver
+interrupts a silent socket read.
+
+Native computer-use input remained unreliable in the initial tool version;
+after the Codex update, this session exposed browser control only. The new
+explicit stdin viewer driver removes that dependency for application-level
+integration testing; see [viewer automation](viewer-automation.md) for its
+coverage and limits.
+
+A five-cycle trial used the real Mac viewer, 1024×768 Linux console, Adaptive QOI,
+and the existing SSH tunnel, with builds finished before the trial. Each
+one-second forward drag delivered 60 ordered movement commands; the return drag
+restored the window. All five image sets and an independent final X11 query
+confirmed movement and restoration. The first forward drag delivered 23.86
+frames/s. Later forward drags delivered 14.10–14.65 frames/s after the current
+cadence controller reduced its target to 15 fps. Their frame-interval p95 ranged
+from 86.19 to 109.31 ms, with a maximum observed interval of 119.73 ms. Host
+capture p95 ranged from 25.26 to 46.60 ms across cycles; encode p95 ranged from
+8.03 to 11.04 ms. NoMachine remained connected to the console, so this is the
+current shared-console workload rather than an isolated capture benchmark.
+
+The test now makes the drag-performance gap reproducible. These are decoded
+frame-delivery measurements; they do not measure hardware input-to-photon
+latency. Capture-time variability and the cadence drop remain the next
+performance questions to isolate. Native event pickup is not exercised by the
+stdin driver.
+
+### X11 conversion optimization and locked-console trial guard
+
+The standard 32-bit XRGB capture layout now uses a direct byte shuffle rather
+than three dynamic mask/scaling operations per pixel. Other layouts retain the
+generic conversion. Linux tests check both byte orders, unused-byte handling,
+RGB565 fallback, and incomplete-pixel rejection.
+
+Alternating installed-baseline/candidate raw capture runs of 240 frames at
+1024×768 measured 58.71/118.36 and 58.87/123.81 captures/s respectively: average
+capture cost fell from approximately 17.0 ms to 8.1–8.4 ms. The console had
+locked and these images were black. This demonstrates capture-path cost only;
+it does not establish window-drag throughput or improvement under desktop
+motion. The cadence policy is unchanged.
+
+The locked desktop initially produced a misleading 29 fps drag result, despite
+zero visual movement. `drag_trial.py` now requires at least 500 changed pixels
+in both directions and exits 2 without performance statistics if this guard
+fails. The live black-desktop run failed correctly; all five previously verified
+drag image sets passed with approximately 298,000 changed pixels per direction.
+Image inspection or independent window geometry remains necessary to establish
+that the intended window moved. Locked-console access remains unresolved:
+the per-user host captures its inactive X11 desktop, not the login greeter.

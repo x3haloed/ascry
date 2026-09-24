@@ -31,6 +31,8 @@ Native CI also publishes commit-addressed optimized binaries for Ubuntu,
 macOS, and Windows; see [docs/builds.md](docs/builds.md).
 The requirement-by-requirement personal-access alpha audit is maintained in
 [docs/alpha-readiness.md](docs/alpha-readiness.md).
+Linux system-level login-screen access and its current validation limits are
+documented in [docs/linux-console-access.md](docs/linux-console-access.md).
 The next milestone and its real-use acceptance criteria are defined in
 [docs/beta-target.md](docs/beta-target.md).
 
@@ -302,6 +304,9 @@ cargo run --release --bin ascry -- \
   install-host ~/.config/ascry/host.conf
 ```
 
+The generated Linux unit exports an explicitly configured `display` as
+`DISPLAY`, so clipboard access uses the same desktop as capture and input.
+
 On Linux, activate the generated systemd user service:
 
 ```sh
@@ -396,6 +401,13 @@ ascry input-video-probe CLIENT_KEY HOST_PUBLIC_KEY HOST:4949 32768 32768
 The host's first pointer observation records `video_requests_in_flight`; a
 positive value proves input reached the physical console before the queued
 video work completed. This diagnostic moves the real pointer.
+
+For repeatable automation through the actual native viewer, use
+`ascry drive CLIENT_CONFIG_PATH NEW_OUTPUT_DIRECTORY`. It accepts ordered JSON
+input commands on stdin and can capture decoded viewer frames. The paired
+profile and existing encrypted session remain the authorization boundary.
+See [viewer automation](docs/viewer-automation.md) for the protocol, Python
+driver, and repeatable window-drag trial.
 
 For reproducible visual verification without opening a viewer, capture one
 authenticated, negotiated remote frame to a new PPM file:

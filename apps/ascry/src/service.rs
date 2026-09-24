@@ -462,7 +462,9 @@ pub fn install(config_path: &Path) -> Result<(), Box<dyn Error>> {
     #[cfg(any(target_os = "linux", target_os = "windows"))]
     {
         let config_path = config_path.canonicalize()?;
-        let _config = super::host_config::load(&config_path)?;
+        let config = super::host_config::load(&config_path)?;
+        #[cfg(target_os = "windows")]
+        let _ = &config;
         #[cfg(target_os = "linux")]
         let home = std::env::var_os("HOME").ok_or("HOME is not available")?;
         #[cfg(target_os = "linux")]
@@ -473,7 +475,7 @@ pub fn install(config_path: &Path) -> Result<(), Box<dyn Error>> {
         let (binary_path, service_path, service_contents, activation) = {
             let binary = home.join(".local/bin/ascry");
             let service = home.join(".config/systemd/user/ascry-host.service");
-            let contents = render_systemd(&binary, &config_path)?;
+            let contents = render_systemd(&binary, &config_path, config.display.as_deref())?;
             (
                 binary,
                 service,
@@ -709,11 +711,22 @@ fn path_text(path: &Path) -> Result<&str, Box<dyn Error>> {
 }
 
 #[cfg(any(target_os = "linux", test))]
-fn render_systemd(binary: &Path, config: &Path) -> Result<String, Box<dyn Error>> {
+fn render_systemd(
+    binary: &Path,
+    config: &Path,
+    display: Option<&str>,
+) -> Result<String, Box<dyn Error>> {
+    let environment = match display {
+        Some(display) => format!(
+            "Environment={}\n",
+            systemd_quote(&format!("DISPLAY={display}"))?
+        ),
+        None => String::new(),
+    };
     let binary = systemd_quote(path_text(binary)?)?;
     let config = systemd_quote(path_text(config)?)?;
     Ok(format!(
-        "[Unit]\nDescription=Ascry personal remote desktop host\nAfter=graphical-session.target\n\n[Service]\nType=simple\nExecStart={binary} serve-config {config}\nRestart=on-failure\nRestartSec=3\n\n[Install]\nWantedBy=default.target\n"
+        "[Unit]\nDescription=Ascry personal remote desktop host\nAfter=graphical-session.target\n\n[Service]\nType=simple\n{environment}ExecStart={binary} serve-config {config}\nRestart=on-failure\nRestartSec=3\n\n[Install]\nWantedBy=default.target\n"
     ))
 }
 
@@ -728,7 +741,7 @@ fn systemd_quote(value: &str) -> Result<String, Box<dyn Error>> {
     ))
 }
 
-#[cfg(any(target_os = "macos", test))]
+#[cfg(target_os = "macos")]
 fn macos_app_bundle(binary: &Path) -> Result<&Path, Box<dyn Error>> {
     let macos = binary.parent().ok_or("macOS executable has no parent")?;
     let contents = macos
@@ -880,7 +893,8 @@ mod tests {
     fn service_definitions_quote_paths_without_shells() {
         let binary = Path::new("/Users/Owner Name/Ascry & tools.app/Contents/MacOS/ascry");
         let config = Path::new("/Users/Owner Name/.config/ascry/host.conf");
-        let systemd = render_systemd(binary, config).unwrap();
+        let systemd = render_systemd(binary, config, Some(":7")).unwrap();
+        assert!(systemd.contains("Environment=\"DISPLAY=:7\"\n"));
         assert!(
             systemd
                 .contains("ExecStart=\"/Users/Owner Name/Ascry & tools.app/Contents/MacOS/ascry\"")

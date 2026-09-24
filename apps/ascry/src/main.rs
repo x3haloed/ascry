@@ -9,6 +9,8 @@ mod gui;
 mod hardware;
 mod host_config;
 mod identity;
+#[cfg(target_os = "linux")]
+mod linux_console;
 #[cfg(target_os = "macos")]
 mod macos_login;
 mod nearby;
@@ -27,6 +29,8 @@ mod windows_h264;
 fn main() {
     let mut arguments = std::env::args_os();
     let executable = arguments.next();
+    #[cfg(not(target_os = "macos"))]
+    let _ = executable;
     #[cfg(target_os = "macos")]
     if arguments.len() == 0
         && executable
@@ -471,6 +475,36 @@ fn main() {
             }
             return;
         }
+        #[cfg(target_os = "linux")]
+        Some(command) if command == std::ffi::OsStr::new("install-console-host") => {
+            let Some(config) = arguments.next() else {
+                exit_with_usage("install-console-host requires CONFIG_PATH");
+            };
+            if let Err(error) = linux_console::install(Path::new(&config)) {
+                eprintln!("console installation failed: {error}");
+                std::process::exit(1);
+            }
+            return;
+        }
+        #[cfg(target_os = "linux")]
+        Some(command) if command == std::ffi::OsStr::new("supervise-console") => {
+            if let Err(error) = linux_console::supervise() {
+                eprintln!("console supervisor failed: {error}");
+                std::process::exit(1);
+            }
+            return;
+        }
+        #[cfg(target_os = "linux")]
+        Some(command) if command == std::ffi::OsStr::new("serve-console-session") => {
+            let Some(config) = arguments.next() else {
+                exit_with_usage("serve-console-session requires CONFIG_PATH");
+            };
+            if let Err(error) = linux_console::session(Path::new(&config)) {
+                eprintln!("console session failed: {error}");
+                std::process::exit(1);
+            }
+            return;
+        }
         Some(command) if command == std::ffi::OsStr::new("serve-config") => {
             let Some(config_path) = arguments.next() else {
                 exit_with_usage("serve-config requires CONFIG_PATH");
@@ -504,9 +538,19 @@ fn main() {
             }
             return;
         }
-        Some(command) if command == std::ffi::OsStr::new("connect") => {
+        Some(command)
+            if command == std::ffi::OsStr::new("connect")
+                || command == std::ffi::OsStr::new("drive") =>
+        {
             let Some(config_path) = arguments.next() else {
                 exit_with_usage("connect requires CLIENT_CONFIG_PATH");
+            };
+            let output_directory = if command == std::ffi::OsStr::new("drive") {
+                Some(arguments.next().unwrap_or_else(|| {
+                    exit_with_usage("drive requires CLIENT_CONFIG_PATH NEW_OUTPUT_DIRECTORY")
+                }))
+            } else {
+                None
             };
             let result = client_config::load(Path::new(&config_path)).and_then(|config| {
                 let identity = identity::load(&config.identity_path)?;
@@ -519,6 +563,14 @@ fn main() {
                     )?),
                     None => None,
                 };
+                if let Some(directory) = &output_directory {
+                    return stream::drive(
+                        &config.address,
+                        &identity,
+                        &config.expected_host,
+                        Path::new(directory),
+                    );
+                }
                 stream::view_reconnecting(
                     &config.address,
                     &identity,
@@ -963,7 +1015,17 @@ fn run_macos_host_agent() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 pub(crate) fn serve_config(config_path: &Path) -> Result<(), Box<dyn std::error::Error>> {
-    let config = host_config::load(config_path)?;
+    serve_config_on_display(config_path, None)
+}
+
+fn serve_config_on_display(
+    config_path: &Path,
+    display: Option<String>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let mut config = host_config::load(config_path)?;
+    if display.is_some() {
+        config.display = display;
+    }
     if let Some(frames) = config.startup_capture_conversion_frames {
         let report = hardware::capture_conversion_report(frames)?;
         println!("startup capture conversion diagnostic\n{report}");

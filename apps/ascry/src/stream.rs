@@ -34,6 +34,13 @@ use ascry_protocol::{
 use ascry_session::{SecureChannel, SecureSender, StaticIdentity};
 
 #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
+mod driver;
+#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
+mod viewer_transport;
+#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
+use viewer_transport::{MessageSender, ViewerTransport};
+
+#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
 const SESSION_IO_TIMEOUT: Duration = Duration::from_secs(15);
 #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
 const STATUS_SURFACE_WIDTH: usize = 960;
@@ -236,6 +243,10 @@ pub fn serve(
         return Err("target frame rate must be greater than zero".into());
     }
     let listener = TcpListener::bind(bind_address)?;
+    #[cfg(target_os = "linux")]
+    if crate::linux_console::supervised() {
+        listener.set_nonblocking(true)?;
+    }
     let mut log_file = match log_path {
         Some(path) => Some(OpenOptions::new().create(true).append(true).open(path)?),
         None => None,
@@ -246,7 +257,20 @@ pub fn serve(
         mode: media_mode,
     };
     loop {
-        let (client, peer) = listener.accept()?;
+        #[cfg(target_os = "linux")]
+        if crate::linux_console::stopping() {
+            return Ok(());
+        }
+        let (client, peer) = match listener.accept() {
+            Ok(connection) => connection,
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                thread::sleep(Duration::from_millis(25));
+                continue;
+            }
+            Err(error) => return Err(error.into()),
+        };
+        #[cfg(target_os = "linux")]
+        crate::linux_console::track_socket(Some(&client))?;
         match serve_client(
             client,
             peer,
@@ -262,6 +286,8 @@ pub fn serve(
                 &format!("viewer {peer} session ended: {error}"),
             ),
         }
+        #[cfg(target_os = "linux")]
+        crate::linux_console::track_socket(None)?;
     }
 }
 
@@ -610,7 +636,7 @@ fn observe_input(
         if let Some(pressed) = input.key_pressed(usage)? {
             host_log(
                 log_file,
-                &format!("remote key observed at physical-console usage={usage} pressed={pressed}"),
+                &format!("remote key observed at physical-console pressed={pressed}"),
             );
         }
     }
@@ -1287,6 +1313,29 @@ pub fn view(
         &mut window,
         &ordered_keys,
         &mut || {},
+        &mut None,
+    )
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
+pub fn drive(
+    address: &str,
+    identity: &StaticIdentity,
+    expected_host: &[u8; 32],
+    output_directory: &Path,
+) -> Result<(), Box<dyn Error>> {
+    let mut driver = Some(driver::Driver::start(output_directory)?);
+    let mut window = Some(open_viewer_window("Ascry — automation — connecting")?);
+    let ordered_keys = install_ordered_key_input(window.as_mut().expect("viewer window exists"));
+    // Automation fails closed on interruption; it never replays a stale gesture.
+    view_attempt(
+        address,
+        identity,
+        expected_host,
+        &mut window,
+        &ordered_keys,
+        &mut || {},
+        &mut driver,
     )
 }
 
@@ -1309,6 +1358,7 @@ pub fn view_reconnecting(
             &mut window,
             &ordered_keys,
             &mut || established = true,
+            &mut None,
         ) {
             Ok(()) => return Ok(()),
             Err(error) if reconnect_for.is_zero() => return Err(error),
@@ -1413,6 +1463,7 @@ fn open_sized_viewer_window(
             ..minifb::WindowOptions::default()
         },
     )?;
+    window.set_target_fps(0);
     if install_menu {
         let mut display_menu = minifb::Menu::new("Display")?;
         display_menu
@@ -1485,8 +1536,9 @@ fn view_attempt(
     window: &mut Option<minifb::Window>,
     ordered_keys: &OrderedKeyQueue,
     ready: &mut dyn FnMut(),
+    driver: &mut Option<driver::Driver>,
 ) -> Result<(), Box<dyn Error>> {
-    use std::collections::{HashSet, VecDeque};
+    use std::collections::VecDeque;
 
     let stream = crate::network::connect(address)?;
     stream.set_nodelay(true)?;
@@ -1514,12 +1566,13 @@ fn view_attempt(
     let mut interval_frames = 0_u32;
     let mut interval_updates = 0_u32;
     let mut interval_megabits = 0.0;
-    let mut previous_keys = HashSet::new();
-    let mut previous_buttons = [false; 3];
-    let mut previous_pointer = None;
-    let mut paste_chord_active = false;
-    let mut was_active = false;
+    let mut input_state = ViewerInputState::default();
+    let mut frame_size = None;
+    let mut requested_frames = 0_u64;
+    let mut received_frames = 0_u64;
+    let mut match_host_aspect = false;
     let mut decoder = media_decoder(selection.mode)?;
+    let mut transport = ViewerTransport::new(channel)?;
     let request_depth = frame_request_depth(selection.mode);
     let mut outstanding = VecDeque::with_capacity(request_depth);
     let mut adaptation_warmup = request_depth;
@@ -1533,11 +1586,48 @@ fn view_attempt(
             &mut frame_request,
         )?;
         outstanding.push_back(Instant::now());
-        channel.send(&frame_request)?;
+        transport.sender.send(&frame_request)?;
+        requested_frames += 1;
     }
 
     loop {
-        let response = channel.receive()?;
+        if let Some(driver) = driver.as_mut() {
+            input_state.record_poll();
+            if !driver.poll(&mut transport.sender, frame_size, requested_frames)? {
+                send_input(&mut transport.sender, InputEvent::ReleaseAll)?;
+                send_disconnect(&mut transport.sender)?;
+                return Ok(());
+            }
+        }
+        // Pump desktop events even when no complete video message has arrived.
+        // The reader retains partial encrypted records; timeouts here never retry
+        // a partially consumed Noise record or compromise message ordering.
+        let response = transport.receive(Duration::from_millis(4))?;
+        if response.is_none() {
+            if let Some(active_window) = window.as_mut() {
+                active_window.update();
+                if !active_window.is_open() {
+                    send_input(&mut transport.sender, InputEvent::ReleaseAll)?;
+                    send_disconnect(&mut transport.sender)?;
+                    return Ok(());
+                }
+                match_host_aspect |=
+                    active_window.is_menu_pressed() == Some(MATCH_HOST_ASPECT_MENU_ID);
+                if let Some((width, height)) = frame_size.filter(|_| driver.is_none()) {
+                    input_state.poll(
+                        &mut transport.sender,
+                        active_window,
+                        width,
+                        height,
+                        ordered_keys,
+                    )?;
+                } else {
+                    ordered_keys.borrow_mut().clear();
+                }
+            }
+            continue;
+        }
+        let response = response.expect("complete frame above");
         let requested_at = outstanding
             .pop_front()
             .ok_or("frame arrived without an outstanding request")?;
@@ -1571,11 +1661,8 @@ fn view_attempt(
 
         let active_window = window.as_mut().expect("window was created above");
         if !active_window.is_open() {
-            while outstanding.pop_front().is_some() {
-                let _ = channel.receive()?;
-            }
-            send_input(&mut channel, InputEvent::ReleaseAll)?;
-            send_disconnect(&mut channel)?;
+            send_input(&mut transport.sender, InputEvent::ReleaseAll)?;
+            send_disconnect(&mut transport.sender)?;
             return Ok(());
         }
         active_window.update_with_buffer(
@@ -1583,28 +1670,23 @@ fn view_attempt(
             usize::from(header.width),
             usize::from(header.height),
         )?;
-        let match_host_aspect = active_window.is_menu_pressed() == Some(MATCH_HOST_ASPECT_MENU_ID);
-        let is_active = active_window.is_active();
-        if !is_active && was_active {
-            send_input(&mut channel, InputEvent::ReleaseAll)?;
-            previous_keys.clear();
+        frame_size = Some((header.width, header.height));
+        match_host_aspect |= active_window.is_menu_pressed() == Some(MATCH_HOST_ASPECT_MENU_ID);
+        if driver.is_none() {
+            input_state.poll(
+                &mut transport.sender,
+                active_window,
+                header.width,
+                header.height,
+                ordered_keys,
+            )?;
+        } else {
             ordered_keys.borrow_mut().clear();
-            previous_buttons.fill(false);
-            previous_pointer = None;
-            paste_chord_active = false;
         }
-        send_window_input(
-            &mut channel,
-            active_window,
-            header.width,
-            header.height,
-            &mut previous_keys,
-            &mut previous_buttons,
-            &mut previous_pointer,
-            &mut paste_chord_active,
-            ordered_keys,
-        )?;
-        was_active = is_active;
+        received_frames += 1;
+        if let Some(driver) = driver.as_mut() {
+            driver.frame(received_frames, &header, &display_pixels)?;
+        }
 
         let request_to_render = requested_at.elapsed();
         if adaptation_warmup > 0 {
@@ -1632,7 +1714,8 @@ fn view_attempt(
             &mut frame_request,
         )?;
         outstanding.push_back(Instant::now());
-        channel.send(&frame_request)?;
+        transport.sender.send(&frame_request)?;
+        requested_frames += 1;
 
         interval_frames += 1;
         interval_megabits += f64::from(header.payload_length + 32) * 8.0 / 1_000_000.0;
@@ -1642,20 +1725,26 @@ fn view_attempt(
             let updates_per_second = f64::from(interval_updates) / interval.as_secs_f64();
             let megabits = interval_megabits / interval.as_secs_f64();
             println!(
-                "poll_fps={fps:.1} update_fps={updates_per_second:.1} target_fps={} bandwidth_mbps={megabits:.2} capture_ms={:.1} encode_ms={:.1} request_to_render_ms={:.1}",
+                "poll_fps={fps:.1} update_fps={updates_per_second:.1} target_fps={} bandwidth_mbps={megabits:.2} capture_ms={:.1} encode_ms={:.1} request_to_render_ms={:.1} input_poll_max_ms={:.1}",
                 cadence.target_fps(),
                 f64::from(header.capture_micros) / 1_000.0,
                 f64::from(header.encode_micros) / 1_000.0,
                 request_to_render.as_secs_f64() * 1_000.0,
+                input_state.maximum_poll_gap.as_secs_f64() * 1_000.0,
             );
             current_title = viewer_title(fps, updates_per_second, cadence.target_fps(), megabits);
+            if driver.is_some() {
+                current_title.push_str(" — automation");
+            }
             active_window.set_title(&current_title);
+            input_state.maximum_poll_gap = Duration::ZERO;
             interval_started = Instant::now();
             interval_frames = 0;
             interval_updates = 0;
             interval_megabits = 0.0;
         }
         if match_host_aspect {
+            match_host_aspect = false;
             let (window_width, window_height) = active_window.get_size();
             let position = active_window.get_position();
             let (width, height) = closest_matching_aspect_size(
@@ -1681,6 +1770,64 @@ fn viewer_title(fps: f64, updates_per_second: f64, target_fps: u8, megabits: f64
     format!(
         "Ascry — physical console — {fps:.1}/{target_fps} fps — {updates_per_second:.1} updates/s — {megabits:.2} Mbit/s"
     )
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
+#[derive(Default)]
+struct ViewerInputState {
+    keys: std::collections::HashSet<minifb::Key>,
+    buttons: [bool; 3],
+    pointer: Option<(u16, u16)>,
+    paste_chord_active: bool,
+    was_active: bool,
+    last_poll: Option<Instant>,
+    maximum_poll_gap: Duration,
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
+impl ViewerInputState {
+    fn record_poll(&mut self) {
+        let now = Instant::now();
+        if let Some(previous) = self.last_poll.replace(now) {
+            self.maximum_poll_gap = self.maximum_poll_gap.max(now.duration_since(previous));
+        }
+    }
+
+    fn poll(
+        &mut self,
+        sender: &mut impl MessageSender,
+        window: &mut minifb::Window,
+        width: u16,
+        height: u16,
+        ordered_keys: &OrderedKeyQueue,
+    ) -> Result<(), Box<dyn Error>> {
+        self.record_poll();
+        let active = window.is_active();
+        if active {
+            send_window_input(
+                sender,
+                window,
+                width,
+                height,
+                &mut self.keys,
+                &mut self.buttons,
+                &mut self.pointer,
+                &mut self.paste_chord_active,
+                ordered_keys,
+            )?;
+        } else {
+            if self.was_active {
+                send_input(sender, InputEvent::ReleaseAll)?;
+                self.keys.clear();
+                self.buttons.fill(false);
+                self.pointer = None;
+                self.paste_chord_active = false;
+            }
+            ordered_keys.borrow_mut().clear();
+        }
+        self.was_active = active;
+        Ok(())
+    }
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
@@ -1734,7 +1881,7 @@ fn rgb_pixel(pixel: &[u8]) -> u32 {
     reason = "input snapshots are explicit until the client state becomes its own type"
 )]
 fn send_window_input(
-    channel: &mut SecureChannel<TcpStream>,
+    channel: &mut impl MessageSender,
     window: &minifb::Window,
     frame_width: u16,
     frame_height: u16,
@@ -1940,14 +2087,9 @@ fn is_printable_key(key: minifb::Key) -> bool {
     )
 }
 
-#[cfg(not(target_os = "macos"))]
-fn is_printable_key(_key: minifb::Key) -> bool {
-    false
-}
-
 #[cfg(target_os = "macos")]
 fn send_macos_character(
-    channel: &mut SecureChannel<TcpStream>,
+    channel: &mut impl MessageSender,
     unicode: u32,
     held_keys: &mut std::collections::HashSet<minifb::Key>,
 ) -> Result<(), Box<dyn Error>> {
@@ -2041,10 +2183,7 @@ fn paste_modifier(key: minifb::Key) -> bool {
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
-fn send_input(
-    channel: &mut SecureChannel<TcpStream>,
-    event: InputEvent,
-) -> Result<(), Box<dyn Error>> {
+fn send_input(channel: &mut impl MessageSender, event: InputEvent) -> Result<(), Box<dyn Error>> {
     let mut message = Vec::new();
     write_input_event(event, &mut message)?;
     channel.send(&message)?;
@@ -2052,7 +2191,7 @@ fn send_input(
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
-fn send_disconnect(channel: &mut SecureChannel<TcpStream>) -> Result<(), Box<dyn Error>> {
+fn send_disconnect(channel: &mut impl MessageSender) -> Result<(), Box<dyn Error>> {
     let mut message = Vec::new();
     write_disconnect(&mut message)?;
     channel.send(&message)?;
