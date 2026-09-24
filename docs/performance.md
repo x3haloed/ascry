@@ -670,3 +670,13 @@ is excluded from the baseline. The current macOS capture backend uses
 `CGDisplayCreateImage`, which the macOS 27 SDK marks obsolete in favor of
 ScreenCaptureKit. Native capture modernization and controlled motion trials
 remain necessary to establish a game-capable path.
+
+With the owner's approval, an arm64 release candidate containing the display
+wake change was copied into the installed `Ascry Host.app` on the Mac mini. The
+bundle passed `codesign --verify --deep --strict`, but the host exited at its
+permission gate with `Ascry Host needs Screen Recording and Remote Control
+permission`. Re-signing the updated ad-hoc bundle did not retain the old
+binary's macOS privacy grants. The original app bundle was restored from a
+verified backup, then its listener and an authenticated 10-frame stream were
+verified. Installed-host wake behavior remains unverified until the owner can
+regrant both permissions to the updated app on the Mac mini.
