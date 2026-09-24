@@ -680,3 +680,14 @@ binary's macOS privacy grants. The original app bundle was restored from a
 verified backup, then its listener and an authenticated 10-frame stream were
 verified. Installed-host wake behavior remains unverified until the owner can
 regrant both permissions to the updated app on the Mac mini.
+
+The owner removed and re-added the updated `Ascry Host.app` in macOS Screen &
+System Audio Recording and Accessibility. The system privacy database then
+showed both grants attached to the candidate's code hash, and the installed
+host started and listened on port 4949. After `pmset displaysleepnow`,
+`system_profiler` confirmed `Display Asleep: Yes`; an authenticated connection
+then returned a visually inspected, legible 2560×1440 desktop image with only
+444 black pixels and 211,484 distinct colors. An authenticated pointer/video
+probe also completed, and the host remained listening after disconnect. This
+verifies display wake, capture, and pointer control for the updated installed
+Mac mini host. The broader frame-pacing and performance goals remain open.
