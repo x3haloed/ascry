@@ -903,3 +903,13 @@ listening. This confirms the registration call succeeded without interrupting
 the active session. A logout/login or reboot recovery check is still required
 to establish unattended startup; `sfltool dumpbtm` could not inspect the item
 over SSH because macOS denied the interactive administrator authorization.
+
+The packaged normal macOS viewer (`connect`, without the automation driver)
+was then run against the Mac mini host. It rendered H.264 at roughly 41–54
+polls/s before the host was sent SIGTERM. The viewer reported the reset,
+retried during a refused-connection interval, performed a new authenticated
+H.264 session after the host app was reopened, and resumed 37–52 polls/s in
+the same process and window. Its target returned to 20 Mbit/s and 60 fps after
+the bounded adaptation probes. The reopened host remained listening at PID
+95548 with 39,472 KiB RSS after the viewer was stopped. This tests an active
+host-process interruption and recovery, not boot-time Login Item activation.
