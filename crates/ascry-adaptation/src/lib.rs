@@ -2,6 +2,54 @@
 
 use std::time::Duration;
 
+const EVIDENCE_FRAMES: usize = 32;
+
+#[derive(Default)]
+struct SampleWindow {
+    latency_micros: [u64; EVIDENCE_FRAMES],
+    payload_bytes: [u32; EVIDENCE_FRAMES],
+    next: usize,
+    count: usize,
+}
+
+impl SampleWindow {
+    fn push(&mut self, latency: Duration, payload_bytes: u32) {
+        self.latency_micros[self.next] = u64::try_from(latency.as_micros()).unwrap_or(u64::MAX);
+        self.payload_bytes[self.next] = payload_bytes;
+        self.next = (self.next + 1) % EVIDENCE_FRAMES;
+        self.count = (self.count + 1).min(EVIDENCE_FRAMES);
+    }
+
+    fn medians(&self) -> (u64, u32) {
+        let mut latency = self.latency_micros;
+        let mut payload = self.payload_bytes;
+        latency[..self.count].sort_unstable();
+        payload[..self.count].sort_unstable();
+        (latency[(self.count - 1) / 2], payload[(self.count - 1) / 2])
+    }
+
+    fn latency_p95(&self) -> u64 {
+        let mut latency = self.latency_micros;
+        latency[..self.count].sort_unstable();
+        latency[(self.count - 1) * 95 / 100]
+    }
+}
+
+struct BitrateProbe {
+    previous_bitrate_bps: u32,
+    baseline_latency_micros: u64,
+    baseline_payload_bytes: u32,
+    skip_frames: u8,
+    samples: SampleWindow,
+}
+
+struct CadenceProbe {
+    previous_fps: u8,
+    baseline_p95_micros: u64,
+    skip_frames: u8,
+    samples: SampleWindow,
+}
+
 /// One completed receiver-paced frame exchange.
 #[derive(Clone, Copy, Debug)]
 pub struct DeliverySample {
@@ -12,7 +60,8 @@ pub struct DeliverySample {
     pub changed: bool,
 }
 
-/// Bounded multiplicative-decrease/additive-recovery delivery policy.
+/// Bounded delivery policy that tests bitrate and cadence reductions before
+/// retaining them, then recovers conservatively when delivery improves.
 pub struct CadenceController {
     maximum_fps: u8,
     target_fps: u8,
@@ -21,6 +70,11 @@ pub struct CadenceController {
     target_bitrate_bps: u32,
     slow_changed_samples: u8,
     responsive_samples: u16,
+    recent: SampleWindow,
+    bitrate_probe: Option<BitrateProbe>,
+    bitrate_ineffective: bool,
+    cadence_probe: Option<CadenceProbe>,
+    adaptation_ineffective: bool,
 }
 
 impl CadenceController {
@@ -55,6 +109,11 @@ impl CadenceController {
             target_bitrate_bps: maximum_bitrate_bps,
             slow_changed_samples: 0,
             responsive_samples: 0,
+            recent: SampleWindow::default(),
+            bitrate_probe: None,
+            bitrate_ineffective: false,
+            cadence_probe: None,
+            adaptation_ineffective: false,
         }
     }
 
@@ -72,31 +131,71 @@ impl CadenceController {
     pub fn observe(&mut self, sample: DeliverySample) -> bool {
         let interval = Duration::from_secs_f64(1.0 / f64::from(self.target_fps));
         let service_latency = sample.request_to_render / u32::from(sample.request_depth.max(1));
+        let changed = sample.changed && sample.payload_bytes > 0;
         let severe = sample.changed
             && sample.payload_bytes > 0
             && service_latency > interval.saturating_mul(4).max(Duration::from_millis(500));
         let slow_threshold = interval
             .saturating_add(interval / 2)
             .max(interval.saturating_add(Duration::from_millis(20)));
-        let slow = sample.changed && sample.payload_bytes > 0 && service_latency > slow_threshold;
+        let slow = changed && service_latency > slow_threshold;
+
+        if let Some(changed_target) = self.observe_bitrate_probe(sample, service_latency, severe) {
+            return changed_target;
+        }
+        if let Some(changed_target) = self.observe_cadence_probe(sample, service_latency, severe) {
+            return changed_target;
+        }
+
+        if changed {
+            self.recent.push(service_latency, sample.payload_bytes);
+        }
+
+        if slow
+            && !severe
+            && self.target_bitrate_bps > self.minimum_bitrate_bps
+            && !self.bitrate_ineffective
+            && self.recent.count < EVIDENCE_FRAMES / 2
+        {
+            self.slow_changed_samples = self.slow_changed_samples.saturating_add(1);
+            self.responsive_samples = 0;
+            return false;
+        }
 
         if severe || (slow && self.slow_changed_samples >= 1) {
+            if self.adaptation_ineffective && !severe {
+                self.slow_changed_samples = 0;
+                return false;
+            }
             let old_fps = self.target_fps;
             let old_bitrate = self.target_bitrate_bps;
-            let bitrate_can_fall = self.target_bitrate_bps > self.minimum_bitrate_bps;
+            let bitrate_can_fall = self.target_bitrate_bps > self.minimum_bitrate_bps
+                && !self.bitrate_ineffective
+                && !severe
+                && self.recent.count >= EVIDENCE_FRAMES / 2;
             if bitrate_can_fall {
+                let (baseline_latency_micros, baseline_payload_bytes) = self.recent.medians();
+                self.bitrate_probe = Some(BitrateProbe {
+                    previous_bitrate_bps: self.target_bitrate_bps,
+                    baseline_latency_micros,
+                    baseline_payload_bytes,
+                    skip_frames: sample.request_depth,
+                    samples: SampleWindow::default(),
+                });
                 self.target_bitrate_bps =
                     (self.target_bitrate_bps / 2).max(self.minimum_bitrate_bps);
+                self.recent = SampleWindow::default();
             }
             if severe || !bitrate_can_fall {
                 self.target_fps = (self.target_fps / 2).max(2);
+                self.recent = SampleWindow::default();
             }
             self.slow_changed_samples = 0;
             self.responsive_samples = 0;
             return self.target_fps != old_fps || self.target_bitrate_bps != old_bitrate;
         }
         if slow {
-            self.slow_changed_samples += 1;
+            self.slow_changed_samples = self.slow_changed_samples.saturating_add(1);
             self.responsive_samples = 0;
             return false;
         }
@@ -129,6 +228,94 @@ impl CadenceController {
         }
         false
     }
+
+    fn observe_bitrate_probe(
+        &mut self,
+        sample: DeliverySample,
+        service_latency: Duration,
+        severe: bool,
+    ) -> Option<bool> {
+        let probe = self.bitrate_probe.as_mut()?;
+        if severe {
+            let previous = probe.previous_bitrate_bps;
+            self.bitrate_probe = None;
+            self.target_bitrate_bps = previous;
+            self.bitrate_ineffective = true;
+            self.target_fps = (self.target_fps / 2).max(2);
+            self.slow_changed_samples = 0;
+            self.responsive_samples = 0;
+            self.recent = SampleWindow::default();
+            return Some(true);
+        }
+        if sample.changed && sample.payload_bytes > 0 {
+            if probe.skip_frames > 0 {
+                probe.skip_frames -= 1;
+            } else {
+                probe.samples.push(service_latency, sample.payload_bytes);
+            }
+        }
+        if probe.samples.count < EVIDENCE_FRAMES {
+            return Some(false);
+        }
+        let (after_latency, after_payload) = probe.samples.medians();
+        let after_p95 = probe.samples.latency_p95();
+        let effective = u128::from(after_payload) * 100
+            <= u128::from(probe.baseline_payload_bytes) * 85
+            && u128::from(after_latency) * 100 <= u128::from(probe.baseline_latency_micros) * 85;
+        let previous = probe.previous_bitrate_bps;
+        self.bitrate_probe = None;
+        self.slow_changed_samples = 0;
+        self.responsive_samples = 0;
+        if !effective {
+            self.target_bitrate_bps = previous;
+            self.bitrate_ineffective = true;
+            self.cadence_probe = Some(CadenceProbe {
+                previous_fps: self.target_fps,
+                baseline_p95_micros: after_p95,
+                skip_frames: sample.request_depth,
+                samples: SampleWindow::default(),
+            });
+            self.target_fps = self.target_fps.saturating_sub(self.target_fps / 4).max(2);
+        }
+        self.recent = SampleWindow::default();
+        Some(!effective)
+    }
+
+    fn observe_cadence_probe(
+        &mut self,
+        sample: DeliverySample,
+        service_latency: Duration,
+        severe: bool,
+    ) -> Option<bool> {
+        let probe = self.cadence_probe.as_mut()?;
+        if severe {
+            self.cadence_probe = None;
+            self.target_fps = (self.target_fps / 2).max(2);
+            return Some(true);
+        }
+        if sample.changed && sample.payload_bytes > 0 {
+            if probe.skip_frames > 0 {
+                probe.skip_frames -= 1;
+            } else {
+                probe.samples.push(service_latency, sample.payload_bytes);
+            }
+        }
+        if probe.samples.count < EVIDENCE_FRAMES {
+            return Some(false);
+        }
+        let improved = u128::from(probe.samples.latency_p95()) * 100
+            <= u128::from(probe.baseline_p95_micros) * 80;
+        let previous = probe.previous_fps;
+        self.cadence_probe = None;
+        self.adaptation_ineffective = true;
+        self.slow_changed_samples = 0;
+        self.responsive_samples = 0;
+        self.recent = SampleWindow::default();
+        if !improved {
+            self.target_fps = previous;
+        }
+        Some(!improved)
+    }
 }
 
 #[cfg(test)]
@@ -147,34 +334,21 @@ mod tests {
     }
 
     #[test]
-    fn sustained_slow_motion_reduces_cadence_but_never_below_minimum() {
+    fn severe_delivery_reduces_cadence_without_destroying_quality() {
         let mut controller = CadenceController::new(30);
-        for _ in 0..10 {
+        for _ in 0..12 {
             controller.observe(sample(600, true));
         }
-        assert_eq!(controller.target_fps(), 3);
-        assert_eq!(controller.target_bitrate_bps(), 500_000);
-        for _ in 0..10 {
-            controller.observe(sample(2_001, true));
-        }
-        assert_eq!(controller.target_fps(), 2);
-        assert_eq!(controller.target_bitrate_bps(), 500_000);
+        assert!((2..=3).contains(&controller.target_fps()));
+        assert_eq!(controller.target_bitrate_bps(), 20_000_000);
     }
 
     #[test]
-    fn one_transient_does_not_reduce_and_responsive_delivery_recovers_slowly() {
+    fn one_transient_does_not_reduce_quality_or_cadence() {
         let mut controller = CadenceController::new(30);
         assert!(!controller.observe(sample(150, true)));
         assert_eq!(controller.target_fps(), 30);
-        controller.observe(sample(600, true));
-        controller.observe(sample(600, true));
-        assert_eq!(controller.target_fps(), 7);
-        assert_eq!(controller.target_bitrate_bps(), 5_000_000);
-        for _ in 0..21 {
-            controller.observe(sample(50, false));
-        }
-        assert_eq!(controller.target_fps(), 7);
-        assert_eq!(controller.target_bitrate_bps(), 5_500_000);
+        assert_eq!(controller.target_bitrate_bps(), 20_000_000);
     }
 
     #[test]
@@ -192,7 +366,7 @@ mod tests {
     }
 
     #[test]
-    fn smooth_constrained_delivery_stabilizes_relative_to_target() {
+    fn unresponsive_delivery_avoids_repeated_futile_reductions() {
         let mut controller = CadenceController::new(60);
         let constrained = DeliverySample {
             request_to_render: Duration::from_millis(170),
@@ -203,7 +377,53 @@ mod tests {
         for _ in 0..200 {
             controller.observe(constrained);
         }
-        assert_eq!(controller.target_fps(), 15);
-        assert_eq!(controller.target_bitrate_bps(), 2_500_000);
+        assert_eq!(controller.target_fps(), 60);
+        assert_eq!(controller.target_bitrate_bps(), 20_000_000);
+    }
+
+    fn pipelined(milliseconds_per_frame: u64, payload_bytes: u32) -> DeliverySample {
+        DeliverySample {
+            request_to_render: Duration::from_millis(milliseconds_per_frame * 2),
+            request_depth: 2,
+            payload_bytes,
+            changed: true,
+        }
+    }
+
+    #[test]
+    fn lower_bitrate_is_reverted_when_smaller_frames_do_not_arrive_faster() {
+        let mut controller = CadenceController::new(60);
+        for _ in 0..20 {
+            controller.observe(pipelined(70, 200_000));
+        }
+        assert_eq!(controller.target_bitrate_bps(), 10_000_000);
+        for _ in 0..34 {
+            controller.observe(pipelined(70, 80_000));
+        }
+        assert_eq!(controller.target_bitrate_bps(), 20_000_000);
+        assert!(controller.target_fps() < 60);
+        for _ in 0..34 {
+            controller.observe(pipelined(70, 200_000));
+        }
+        assert_eq!(controller.target_fps(), 60);
+        assert_eq!(controller.target_bitrate_bps(), 20_000_000);
+        for _ in 0..100 {
+            controller.observe(pipelined(70, 200_000));
+        }
+        assert_eq!(controller.target_fps(), 60);
+    }
+
+    #[test]
+    fn lower_bitrate_is_kept_when_it_materially_improves_delivery() {
+        let mut controller = CadenceController::new(60);
+        for _ in 0..20 {
+            controller.observe(pipelined(70, 200_000));
+        }
+        assert_eq!(controller.target_bitrate_bps(), 10_000_000);
+        for _ in 0..34 {
+            controller.observe(pipelined(30, 80_000));
+        }
+        assert_eq!(controller.target_bitrate_bps(), 10_000_000);
+        assert_eq!(controller.target_fps(), 60);
     }
 }

@@ -850,3 +850,27 @@ needs work. A 1,200-frame within-session change from 20 to 8 Mbit/s target
 reduced payload from 232.55 to 93.06 kbit/frame, but half-rate throughput
 changed only from 39.11 to 39.66 fps. Bitrate alone was not the limiting
 factor in that run. Desktop activity was uncontrolled across these runs.
+
+Direct Mac mini loopback with the same installed host, authenticated client
+identity, H.264, and 2,400 frames delivered 56.69 fps, with stable 56.42 and
+56.96 fps halves. Encode p50/p95 was 13.72/17.04 ms and request-to-receive
+25.16/30.29 ms. The LAN client's comparable run delivered 32.93 fps with
+nearly identical payload size per frame. Both computers used Wi-Fi; 30 ICMP
+pings had 0% loss but 9.91/23.54/120.95 ms minimum/average/maximum RTT and
+26.10 ms standard deviation. This isolates much of the gap to the real
+Mac-to-Mac path, though it does not identify the access point or radio cause.
+
+The original H.264 adaptation policy assumed repeated slow requests meant
+bitrate reduction would improve delivery. On this LAN it cut its target from
+20 Mbit/s to 0.5 Mbit/s and settled near 1 Mbit/s, while delivering about
+39.91 fps. A first quality-preserving revision instead kept 20 Mbit/s but
+repeatedly halved cadence, ending at a 10 fps target and only 16.16 delivered
+fps. Neither response matched the evidence. The policy now makes a bounded
+bitrate probe, checks whether both payload and latency improve, then makes
+one cadence probe if bitrate did not help. If neither helps, it restores the
+initial quality and cadence rather than repeating ineffective reductions.
+On the same real LAN, a 1,200-frame run briefly tested 10 Mbit/s and 45 fps,
+then restored 20 Mbit/s and 60 fps; it delivered 34.81 fps with a 51.52 ms
+frame-interval p95. This preserves quality but does not solve Wi-Fi jitter or
+the remaining gap to loopback performance. The installed Mac mini host binary
+was not changed for this client-side policy test.
