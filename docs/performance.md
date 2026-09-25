@@ -726,3 +726,7 @@ includes desktop changes between captures. The linked framework is weak in the
 release Mach-O, preserving startup on macOS 12.0–12.2. End-to-end pacing and
 visual fidelity still need verification on the installed Mac mini host after
 its updated binary is granted macOS privacy access.
+The release build passed the full macOS workspace tests and strict Clippy,
+compiled for both Apple Silicon and Intel, and produced a signed universal
+archive that passed bundle and ZIP verification. A permission-bearing local
+Mac completed ten consecutive ScreenCaptureKit open/capture/close cycles.
