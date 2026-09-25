@@ -91,3 +91,16 @@ seat0's active session is the LightDM greeter. The enabled per-user unit can
 start during an SSH login, but this state does not provide unattended capture
 of the greeter or guarantee the user manager stays running after logout. The
 system console installation above remains the required live test.
+
+The current source was staged on the resident Debian host at
+`~/ascry-candidate-20260924`; its native release binary is
+`~/ascry-candidate-20260924/ascry-release` (SHA-256
+`9a3f235bbf6fb4ff7a8ee6c64f9da415c2cab872ee191a6d29384964be4665d8`).
+Native release build, strict Clippy, and workspace tests passed there; the
+console worker lifetime check again exited cleanly in about 15 ms both idle
+and during a stalled unauthenticated handshake. The current active seat is a
+local X11 LightDM greeter on `:1`, with a root-owned Xorg `-auth` path and
+`/usr/bin/setpriv` present. An unprivileged `doctor host` correctly fails
+X authorization at that greeter. The installed user binary is older and does
+not have `install-console-host`; administrator deployment must use the staged
+binary and must preserve the existing identity in the source configuration.
