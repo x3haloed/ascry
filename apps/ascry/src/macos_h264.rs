@@ -48,6 +48,7 @@ pub struct HardwareH264Encoder {
     handle: NonNull<c_void>,
     dimensions: (u16, u16),
     bitrate: u32,
+    fps: u8,
 }
 
 impl HardwareH264Encoder {
@@ -77,6 +78,7 @@ impl HardwareH264Encoder {
             handle,
             dimensions: (frame.width, frame.height),
             bitrate,
+            fps,
         })
     }
 
@@ -94,7 +96,7 @@ impl HardwareH264Encoder {
 
     pub fn encode(&mut self, frame: &MacOsPixelFrame) -> Result<EncodedUpdate, Box<dyn Error>> {
         if (frame.width, frame.height) != self.dimensions {
-            return Err("VideoToolbox display size changed during this session".into());
+            *self = Self::new(frame, self.bitrate, self.fps)?;
         }
         let mut bytes = std::ptr::null_mut();
         let mut length = 0_usize;

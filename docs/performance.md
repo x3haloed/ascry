@@ -773,3 +773,8 @@ The existing viewer decoded all 120 delivered updates; the host selected
 This was an animated desktop under a 60 fps cap, not a deterministic full
 motion or LAN test. The installed Mac mini host has not been changed to this
 candidate. Strict Clippy and the workspace unit tests passed with this path.
+Ten further authenticated 20-frame H.264 loopback sessions completed. After
+the first session, measured delivery stayed between 38.17 and 39.90 fps;
+host resident memory rose from about 35.7 to 36.7 MiB across all ten. The
+hardware encoder now recreates its session when captured dimensions change,
+though a live display-resolution change has not yet been exercised.
