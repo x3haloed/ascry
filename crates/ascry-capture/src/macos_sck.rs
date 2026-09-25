@@ -9,7 +9,7 @@ use std::ptr::NonNull;
 
 use core_graphics::display::CGDisplay;
 
-use crate::{CaptureSource, Frame};
+use crate::{CaptureSource, Frame, MacOsPixelCaptureSource};
 
 unsafe extern "C" {
     fn ascry_sck_supported() -> i32;
@@ -22,7 +22,34 @@ unsafe extern "C" {
         width: *mut u32,
         height: *mut u32,
     ) -> i32;
+    fn ascry_sck_retain_pixel(
+        handle: *mut c_void,
+        pixel: *mut *mut c_void,
+        width: *mut u32,
+        height: *mut u32,
+    ) -> i32;
+    fn ascry_sck_release_pixel(pixel: *mut c_void);
     fn ascry_sck_close(handle: *mut c_void);
+}
+
+/// One retained BGRA Core Video buffer. Its native pointer stays valid until drop.
+pub struct MacOsPixelFrame {
+    pub width: u16,
+    pub height: u16,
+    pixel: NonNull<c_void>,
+}
+
+impl MacOsPixelFrame {
+    #[must_use]
+    pub fn pixel_buffer(&self) -> *mut c_void {
+        self.pixel.as_ptr()
+    }
+}
+
+impl Drop for MacOsPixelFrame {
+    fn drop(&mut self) {
+        unsafe { ascry_sck_release_pixel(self.pixel.as_ptr()) };
+    }
 }
 
 struct ScreenCaptureKitCapture {
@@ -31,6 +58,24 @@ struct ScreenCaptureKitCapture {
 }
 
 pub(super) fn open() -> Result<Option<Box<dyn CaptureSource>>, Box<dyn Error>> {
+    let Some(handle) = open_handle()? else {
+        return Ok(None);
+    };
+    Ok(Some(Box::new(ScreenCaptureKitCapture {
+        handle,
+        previous_size: None,
+    })))
+}
+
+pub(super) fn open_pixel() -> Result<Box<dyn MacOsPixelCaptureSource>, Box<dyn Error>> {
+    let handle = open_handle()?.ok_or("ScreenCaptureKit is unavailable on this macOS version")?;
+    Ok(Box::new(ScreenCaptureKitCapture {
+        handle,
+        previous_size: None,
+    }))
+}
+
+fn open_handle() -> Result<Option<NonNull<c_void>>, Box<dyn Error>> {
     if unsafe { ascry_sck_supported() } == 0 {
         return Ok(None);
     }
@@ -46,10 +91,32 @@ pub(super) fn open() -> Result<Option<Box<dyn CaptureSource>>, Box<dyn Error>> {
         let detail = unsafe { CStr::from_ptr(error_text.as_ptr()) }.to_string_lossy();
         return Err(format!("ScreenCaptureKit could not start: {detail}").into());
     };
-    Ok(Some(Box::new(ScreenCaptureKitCapture {
-        handle,
-        previous_size: None,
-    })))
+    Ok(Some(handle))
+}
+
+impl MacOsPixelCaptureSource for ScreenCaptureKitCapture {
+    fn capture_pixel(&mut self) -> Result<MacOsPixelFrame, Box<dyn Error>> {
+        let mut pixel = std::ptr::null_mut();
+        let mut width = 0_u32;
+        let mut height = 0_u32;
+        let status = unsafe {
+            ascry_sck_retain_pixel(
+                self.handle.as_ptr(),
+                &raw mut pixel,
+                &raw mut width,
+                &raw mut height,
+            )
+        };
+        if status == 0 {
+            return Err("ScreenCaptureKit stopped or did not deliver a native frame".into());
+        }
+        let pixel = NonNull::new(pixel).ok_or("ScreenCaptureKit returned no pixel buffer")?;
+        Ok(MacOsPixelFrame {
+            width: u16::try_from(width)?,
+            height: u16::try_from(height)?,
+            pixel,
+        })
+    }
 }
 
 impl CaptureSource for ScreenCaptureKitCapture {

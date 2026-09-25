@@ -135,6 +135,35 @@ struct WindowsHardwareVideoSource {
     maximum_fps: u8,
 }
 
+#[cfg(target_os = "macos")]
+struct MacOsHardwareVideoSource {
+    capture: Box<dyn ascry_capture::MacOsPixelCaptureSource>,
+    encoder: crate::macos_h264::HardwareH264Encoder,
+}
+
+#[cfg(target_os = "macos")]
+impl HostVideoSource for MacOsHardwareVideoSource {
+    fn capture_encode(&mut self, target_bitrate_bps: u32) -> Result<HostFrame, Box<dyn Error>> {
+        let started = Instant::now();
+        let frame = self.capture.capture_pixel()?;
+        let captured = Instant::now();
+        self.encoder.set_bitrate(target_bitrate_bps)?;
+        let update = self.encoder.encode(&frame)?;
+        let encoding_finished = Instant::now();
+        Ok(HostFrame {
+            width: frame.width,
+            height: frame.height,
+            update,
+            capture_elapsed: captured.duration_since(started),
+            encode_elapsed: encoding_finished.duration_since(captured),
+        })
+    }
+
+    fn backend_name(&self) -> &'static str {
+        "macos-screencapturekit-videotoolbox-h264"
+    }
+}
+
 #[cfg(target_os = "windows")]
 mod windows_display {
     #![allow(
@@ -207,6 +236,38 @@ fn open_host_video_source(
     maximum_fps: u8,
     display: Option<&str>,
 ) -> Result<Box<dyn HostVideoSource>, Box<dyn Error>> {
+    #[cfg(target_os = "macos")]
+    if mode == MediaMode::H264
+        && display.is_none()
+        && std::env::var_os("ASCRY_MACOS_H264").as_deref() != Some(std::ffi::OsStr::new("software"))
+        && crate::macos_h264::hardware_available()
+    {
+        match ascry_capture::open_macos_pixel_console() {
+            Ok(mut capture) => {
+                let startup = (|| {
+                    let frame = capture.capture_pixel()?;
+                    let encoder = crate::macos_h264::HardwareH264Encoder::new(
+                        &frame,
+                        DEFAULT_VIDEO_BITRATE_BPS,
+                        maximum_fps,
+                    )?;
+                    Ok::<_, Box<dyn Error>>(encoder)
+                })();
+                match startup {
+                    Ok(encoder) => {
+                        return Ok(Box::new(MacOsHardwareVideoSource {
+                            capture,
+                            encoder,
+                        }));
+                    }
+                    Err(error) => {
+                        eprintln!("macOS native H.264 startup failed: {error}; using software");
+                    }
+                }
+            }
+            Err(error) => eprintln!("macOS native H.264 unavailable: {error}; using software"),
+        }
+    }
     #[cfg(target_os = "windows")]
     if mode == MediaMode::H264 {
         return Ok(Box::new(WindowsHardwareVideoSource {

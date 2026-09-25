@@ -6,6 +6,8 @@ use std::error::Error;
 mod macos;
 #[cfg(target_os = "macos")]
 mod macos_sck;
+#[cfg(target_os = "macos")]
+pub use macos_sck::MacOsPixelFrame;
 #[cfg(target_os = "windows")]
 mod windows;
 #[cfg(target_os = "linux")]
@@ -34,6 +36,27 @@ pub trait CaptureSource {
 
     /// Stable diagnostic name for the selected platform backend.
     fn backend_name(&self) -> &'static str;
+}
+
+/// A retained native macOS pixel stream for hardware video encoders.
+#[cfg(target_os = "macos")]
+pub trait MacOsPixelCaptureSource {
+    /// Captures the latest BGRA physical-console buffer without copying pixels.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the stream stops or no frame arrives.
+    fn capture_pixel(&mut self) -> Result<MacOsPixelFrame, Box<dyn Error>>;
+}
+
+/// Opens a native macOS display stream for hardware encoding.
+///
+/// # Errors
+///
+/// Returns an error when `ScreenCaptureKit` or the active display is unavailable.
+#[cfg(target_os = "macos")]
+pub fn open_macos_pixel_console() -> Result<Box<dyn MacOsPixelCaptureSource>, Box<dyn Error>> {
+    macos_sck::open_pixel()
 }
 
 /// A retained Windows GPU frame for media backends that can avoid CPU readback.

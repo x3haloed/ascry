@@ -764,3 +764,12 @@ do not establish its throughput or visual quality under real full-motion
 content. `probe-hardware-codecs` now reports tested H.264 hardware resolutions
 on macOS so the capability can be checked on each host without a temporary
 program.
+
+An initial authenticated local 3024×1964 H.264 loopback session used a
+ScreenCaptureKit pixel buffer directly in the VideoToolbox hardware encoder.
+The existing viewer decoded all 120 delivered updates; the host selected
+`macos-screencapturekit-videotoolbox-h264`. It delivered 46.08 fps with
+18.37/20.29 ms frame-interval p50/p95 and 18.33/20.14 ms encode p50/p95.
+This was an animated desktop under a 60 fps cap, not a deterministic full
+motion or LAN test. The installed Mac mini host has not been changed to this
+candidate. Strict Clippy and the workspace unit tests passed with this path.

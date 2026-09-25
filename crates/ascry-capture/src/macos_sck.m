@@ -243,6 +243,50 @@ int ascry_sck_copy(void *handle, uint8_t *rgb, size_t capacity,
     return -1;
 }
 
+// Transfers one retained native pixel buffer to the caller. It remains valid
+// after the stream advances and must be released with ascry_sck_release_pixel.
+int ascry_sck_retain_pixel(void *handle, void **out_pixel,
+                           uint32_t *out_width, uint32_t *out_height) {
+    if (!handle || !out_pixel || !out_width || !out_height) {
+        return 0;
+    }
+    if (@available(macOS 12.3, *)) {
+        AscryScreenStream *capture = (__bridge AscryScreenStream *)handle;
+        [capture.condition lock];
+        while (!capture.latest && !capture.stopped) {
+            if (![capture.condition waitUntilDate:[NSDate dateWithTimeIntervalSinceNow:5]]) {
+                [capture.condition unlock];
+                return 0;
+            }
+        }
+        if (capture.stopped) {
+            [capture.condition unlock];
+            return 0;
+        }
+        CVPixelBufferRef pixel = capture.latest;
+        CVPixelBufferRetain(pixel);
+        [capture.condition unlock];
+        size_t width = CVPixelBufferGetWidth(pixel);
+        size_t height = CVPixelBufferGetHeight(pixel);
+        if (!width || !height || width > UINT16_MAX || height > UINT16_MAX ||
+            CVPixelBufferGetPixelFormatType(pixel) != kCVPixelFormatType_32BGRA) {
+            CVPixelBufferRelease(pixel);
+            return 0;
+        }
+        *out_pixel = pixel;
+        *out_width = (uint32_t)width;
+        *out_height = (uint32_t)height;
+        return 1;
+    }
+    return 0;
+}
+
+void ascry_sck_release_pixel(void *pixel) {
+    if (pixel) {
+        CVPixelBufferRelease((CVPixelBufferRef)pixel);
+    }
+}
+
 void ascry_sck_close(void *handle) {
     if (!handle) {
         return;
