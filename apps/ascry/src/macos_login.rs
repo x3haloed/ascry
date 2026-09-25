@@ -4,6 +4,8 @@
 )]
 
 use std::error::Error;
+use std::fs::{self, OpenOptions};
+use std::io::Write as _;
 use std::path::Path;
 use std::process::Command;
 
@@ -16,6 +18,9 @@ use objc2_foundation::{NSError, NSString};
 unsafe extern "C" {}
 
 pub fn register() -> Result<(), Box<dyn Error>> {
+    if !supports_managed_agent()? {
+        return register_legacy_agent();
+    }
     let (class, service) = host_agent_service()?;
     let status: isize = unsafe { msg_send![service, status] };
     if status == 2 {
@@ -43,6 +48,13 @@ pub fn register() -> Result<(), Box<dyn Error>> {
 }
 
 pub fn status() -> Result<&'static str, Box<dyn Error>> {
+    if !supports_managed_agent()? {
+        return Ok(if legacy_agent_running()? {
+            "enabled"
+        } else {
+            "not_registered"
+        });
+    }
     let (_, service) = host_agent_service()?;
     let status: isize = unsafe { msg_send![service, status] };
     Ok(match status {
@@ -55,6 +67,9 @@ pub fn status() -> Result<&'static str, Box<dyn Error>> {
 }
 
 pub fn unregister() -> Result<(), Box<dyn Error>> {
+    if !supports_managed_agent()? {
+        return unregister_legacy_agent();
+    }
     let (_, service) = host_agent_service()?;
     let status: isize = unsafe { msg_send![service, status] };
     if status == 0 {
@@ -63,6 +78,134 @@ pub fn unregister() -> Result<(), Box<dyn Error>> {
     let result: Result<(), Retained<NSError>> =
         unsafe { msg_send![service, unregisterAndReturnError: _] };
     result.map_err(|error| error.localizedDescription().to_string().into())
+}
+
+const HOST_AGENT_LABEL: &str = "dev.ascry.preview.host.agent";
+
+fn supports_managed_agent() -> Result<bool, Box<dyn Error>> {
+    let output = Command::new("/usr/bin/sw_vers")
+        .arg("-productVersion")
+        .output()?;
+    if !output.status.success() {
+        return Err("could not determine macOS version".into());
+    }
+    let version = String::from_utf8(output.stdout)?;
+    let major: u32 = version
+        .trim()
+        .split('.')
+        .next()
+        .ok_or("macOS version is empty")?
+        .parse()?;
+    Ok(major >= 13)
+}
+
+fn legacy_agent_path() -> Result<std::path::PathBuf, Box<dyn Error>> {
+    let home = std::env::var_os("HOME").ok_or("HOME is not available")?;
+    Ok(Path::new(&home)
+        .join("Library/LaunchAgents")
+        .join(format!("{HOST_AGENT_LABEL}.plist")))
+}
+
+fn legacy_agent_target() -> Result<String, Box<dyn Error>> {
+    let output = Command::new("id").arg("-u").output()?;
+    if !output.status.success() {
+        return Err("could not determine macOS user id".into());
+    }
+    Ok(format!(
+        "gui/{}/{}",
+        String::from_utf8(output.stdout)?.trim(),
+        HOST_AGENT_LABEL
+    ))
+}
+
+fn legacy_agent_running() -> Result<bool, Box<dyn Error>> {
+    Ok(Command::new("launchctl")
+        .args(["print", &legacy_agent_target()?])
+        .output()?
+        .status
+        .success())
+}
+
+fn register_legacy_agent() -> Result<(), Box<dyn Error>> {
+    let path = legacy_agent_path()?;
+    let executable = std::env::current_exe()?.canonicalize()?;
+    let contents = render_legacy_agent(&executable)?;
+    fs::create_dir_all(path.parent().ok_or("launch agent has no directory")?)?;
+    if path.exists() {
+        if fs::symlink_metadata(&path)?.file_type().is_symlink()
+            || fs::read_to_string(&path)? != contents
+        {
+            return Err(format!("existing launch agent at {} differs", path.display()).into());
+        }
+    } else {
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)?;
+        file.write_all(contents.as_bytes())?;
+        file.sync_all()?;
+    }
+    if !legacy_agent_running()? {
+        let output = Command::new("launchctl")
+            .args(["bootstrap", &legacy_agent_target()?])
+            .arg(&path)
+            .output()?;
+        if !output.status.success() {
+            return Err(format!(
+                "could not bootstrap Ascry Host: {}",
+                String::from_utf8_lossy(&output.stderr).trim()
+            )
+            .into());
+        }
+    }
+    Ok(())
+}
+
+fn unregister_legacy_agent() -> Result<(), Box<dyn Error>> {
+    let path = legacy_agent_path()?;
+    if path.exists() {
+        let executable = std::env::current_exe()?.canonicalize()?;
+        let expected = render_legacy_agent(&executable)?;
+        if fs::symlink_metadata(&path)?.file_type().is_symlink()
+            || fs::read_to_string(&path)? != expected
+        {
+            return Err(format!("existing launch agent at {} differs", path.display()).into());
+        }
+    }
+    if legacy_agent_running()? {
+        let output = Command::new("launchctl")
+            .args(["bootout", &legacy_agent_target()?])
+            .output()?;
+        if !output.status.success() {
+            return Err(format!(
+                "could not stop Ascry Host launch agent: {}",
+                String::from_utf8_lossy(&output.stderr).trim()
+            )
+            .into());
+        }
+    }
+    if path.exists() {
+        fs::remove_file(path)?;
+    }
+    Ok(())
+}
+
+fn render_legacy_agent(executable: &Path) -> Result<String, Box<dyn Error>> {
+    let path = executable
+        .to_str()
+        .ok_or("host executable path is not UTF-8")?;
+    if path.chars().any(char::is_control) {
+        return Err("host executable path contains a control character".into());
+    }
+    let path = path
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&apos;");
+    Ok(format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict><key>Label</key><string>{HOST_AGENT_LABEL}</string><key>ProgramArguments</key><array><string>{path}</string></array><key>RunAtLoad</key><true/><key>KeepAlive</key><true/></dict></plist>\n"
+    ))
 }
 
 fn host_agent_service() -> Result<(&'static AnyClass, *mut AnyObject), Box<dyn Error>> {
@@ -99,4 +242,18 @@ pub fn restart_application() -> Result<(), Box<dyn Error>> {
         .args(["--args", "gui"])
         .spawn()?;
     std::process::exit(0);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::render_legacy_agent;
+    use std::path::Path;
+
+    #[test]
+    fn legacy_agent_quotes_its_executable_and_rejects_controls() {
+        let plist =
+            render_legacy_agent(Path::new("/Users/a&b/<host>'\"/ascry-host")).expect("valid path");
+        assert!(plist.contains("/Users/a&amp;b/&lt;host&gt;&apos;&quot;/ascry-host"));
+        assert!(render_legacy_agent(Path::new("/tmp/ascry\nhost")).is_err());
+    }
 }
