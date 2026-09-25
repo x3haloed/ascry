@@ -896,3 +896,10 @@ fps and 25.26–26.65 ms interval p95. The Mac mini host retained its original
 PID, remained listening, and had 38,752 KiB RSS after those sessions. These
 repeated connection trials support session stability; they do not cover an
 unattended host restart or long-run resource growth.
+
+The installed Mac mini host app also returned `login_item_registered: true`
+from its macOS Login Item registration command while the same host PID remained
+listening. This confirms the registration call succeeded without interrupting
+the active session. A logout/login or reboot recovery check is still required
+to establish unattended startup; `sfltool dumpbtm` could not inspect the item
+over SSH because macOS denied the interactive administrator authorization.
