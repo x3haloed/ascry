@@ -85,3 +85,9 @@ Administrator deployment and the end-to-end greeter → interactive login →
 desktop → lock cycle are still pending. The available `ascry` SSH account cannot
 install a system service or read the greeter's X authority. Build/test success
 alone does not establish login-screen access.
+
+On the resident host, `loginctl show-user ascry` reports `Linger=no`, while
+seat0's active session is the LightDM greeter. The enabled per-user unit can
+start during an SSH login, but this state does not provide unattended capture
+of the greeter or guarantee the user manager stays running after logout. The
+system console installation above remains the required live test.

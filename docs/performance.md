@@ -778,3 +778,43 @@ the first session, measured delivery stayed between 38.17 and 39.90 fps;
 host resident memory rose from about 35.7 to 36.7 MiB across all ten. The
 hardware encoder now recreates its session when captured dimensions change,
 though a live display-resolution change has not yet been exercised.
+
+A repeat LAN benchmark against the still-installed Mac mini Core Graphics
+host delivered 14.61 fps at 2560×1440. Capture p50/p95 was 41.99/46.77 ms;
+frame interval p50/p95 was 65.19/78.71 ms. The staged native candidate's
+SHA-256 matched the local arm64 build, and its hardware H.264 capability probe
+passed at 1080p, 1440p, 3024×1964, and 4K. An isolated port-4950 candidate
+session authenticated but macOS denied Accessibility; direct capture was also
+denied Screen Recording. The installed port-4949 host remained running. The
+candidate therefore still needs installation into the trusted app bundle and
+the owner's macOS privacy regrant before an on-host performance comparison.
+
+The owner regranted Screen Recording and Accessibility after the native
+candidate replaced the Mac mini's installed host bundle. With the same
+2560×1440 desktop and authenticated LAN client, Adaptive QOI over
+ScreenCaptureKit delivered 26.75 fps at the configured 30 fps limit; capture
+p50/p95 fell to 1.27/1.57 ms and frame interval p50/p95 to 34.89/41.55 ms.
+The earlier Core Graphics run delivered 14.61 fps with 41.99/46.77 ms capture
+p50/p95. These were separate mostly static desktop runs.
+
+Changing only the host configuration to H.264 and 60 fps selected
+`macos-screencapturekit-videotoolbox-h264`. An authenticated 240-frame LAN run
+delivered and decoded 43.37 fps, with frame interval p50/p95 20.41/33.60 ms,
+encode p50/p95 12.29/19.57 ms, request-to-receive p50/p95 32.95/47.14 ms,
+and 5.24 Mbit/s. An authenticated pointer/video probe completed. After
+`pmset displaysleepnow`, `system_profiler` reported `Display Asleep: Yes`;
+a new H.264 session returned 60 decoded frames and the display was awake.
+Ten subsequent 20-frame authenticated reconnects all completed, with sampled
+host resident memory staying around 39–40 MiB.
+
+A temporary 1280×720 AppKit window moved high-contrast stripes at about 60
+timer ticks per second over the live desktop and closed itself after 30
+seconds. During that motion, a 300-frame authenticated H.264 LAN run delivered
+and decoded 42.22 fps; frame interval p50/p95 was 21.63/35.46 ms and
+request-to-receive p50/p95 was 35.27/51.81 ms. A captured decoded frame
+visually showed legible text, distinct stripes, and the underlying desktop.
+This controlled motion covered a window, not the full display, and did not
+measure input-to-photon latency or long-duration thermal behavior. The
+temporary window and captured image were removed. The installed Mac mini
+host remains on the new H.264 configuration with its prior configuration and
+app bundle backed up for rollback.
