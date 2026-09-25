@@ -887,3 +887,12 @@ for normal viewing. Automation retains its previous request ordering to
 preserve input-to-capture barriers. Wi-Fi conditions were not controlled,
 so the throughput difference is evidence for the change, not an isolated
 measure of its benefit.
+
+The packaged early-request client also completed a 1,200-frame adaptive Wi-Fi
+run at 42.40 fps with a 34.31 ms interval p95. It briefly probed 10 Mbit/s and
+45 fps, then restored 20 Mbit/s and 60 fps, preserving visual quality targets.
+Five subsequent authenticated 120-frame sessions all completed, at 49.27–50.91
+fps and 25.26–26.65 ms interval p95. The Mac mini host retained its original
+PID, remained listening, and had 38,752 KiB RSS after those sessions. These
+repeated connection trials support session stability; they do not cover an
+unattended host restart or long-run resource growth.
