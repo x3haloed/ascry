@@ -111,3 +111,16 @@ The separate Mac mini host stayed listening throughout. An authenticated
 frame at 44.84 fps with a 30.76 ms frame-interval p95. This verifies the
 packaged client on the live connection; the Mac mini GUI itself was not measured
 for this particular pacing change.
+
+A later host-supervision candidate from commit `942bd7b` packages a managed
+`KeepAlive` LaunchAgent inside the signed Ascry Host app. The universal archive
+passed architecture, signature, plist, ZIP, and extracted-bundle checks. Its
+host executable SHA-256 is
+`4e3d8369aebf3e079548d99c7c08d6e9298fabd9574db93e96895f62e25baa6c`.
+The same hash was verified in the staged Mac mini bundle under
+`~/Applications/ascry-host-agent-stage-20260924`. On the local Mac, the service
+registered as enabled, appeared in `launchctl`, restarted once after an
+intentional missing-configuration exit, accepted `kickstart -k`, and was then
+unregistered. The Mac mini's working host bundle remains installed and
+listening; candidate cutover awaits a person at that Mac to regrant Screen
+Recording and Accessibility if macOS revokes them after replacement.
