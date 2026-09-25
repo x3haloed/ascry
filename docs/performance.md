@@ -937,3 +937,31 @@ temporary test identity copy and failed candidate app were removed; the verified
 candidate remains staged. The remaining step is a person regranting Screen &
 System Audio Recording and Accessibility to the updated host app during a
 planned cutover, then testing its automatic restart and authenticated stream.
+
+After the owner enabled macOS privacy permissions for the installed supervised
+candidate, launchd reported its managed agent running, and an authenticated
+180-frame H.264 connection decoded every frame. A separate `doctor host`
+process launched over SSH still reported display-capture denial; the live agent
+stream is stronger evidence that its process has capture permission. The owner
+asked that the installed app and process not be repeatedly replaced during
+regrant, so no deliberate crash/restart test was run on this installed agent.
+
+Current Mac-to-Mac delivery varied substantially without a host change. A
+1,200-frame Wi-Fi run delivered 27.54 fps with 104.29 ms frame-interval p95,
+while the same host over loopback delivered 43.99 fps with 39.19 ms p95 and
+nearly identical payload size in both halves. Host capture remained near
+0.01 ms p50 and encode near 21 ms p50 on the LAN run. Thirty pings from the
+viewer to the host averaged 62.65 ms with 172.12 ms maximum; host-to-viewer
+pings averaged 77.61 ms with 220.84 ms maximum. Both active routes are Wi-Fi,
+802.11ax channel 40 at 5 GHz; the Mac mini's Ethernet interface is inactive.
+Signal/noise readings were -53/-93 dBm at the viewer and -36/-87 dBm at the
+host. This implicates transient Wi-Fi path delay but does not identify the
+radio, access point, or competing traffic as its cause.
+
+Two within-session bitrate reversals avoided mistaking a coincident network
+recovery for an encoder win. A 20→8 Mbit/s run changed half-rate delivery from
+14.90 to 40.36 fps, but its first half included a 6.16-second stall. An 8→20
+Mbit/s run also improved in its second half, from 23.37 to 37.88 fps. A later
+30-ping sample averaged 20.15 ms with a 119.02 ms maximum. These observations
+do not justify permanently reducing image quality. The agent remained running
+with about 39 MiB RSS after the tests.
