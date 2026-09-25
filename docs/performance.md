@@ -973,3 +973,18 @@ explicitly avoids treating its result as the installed agent's permission
 state. A temporary ARM release binary produced the clarified error on the Mac
 mini, was removed, and left the installed listener running. Full workspace
 tests and strict Clippy passed for the diagnostic change.
+
+The installed supervised Mac mini host then completed a 5,000-frame
+authenticated H.264 Wi-Fi stream with no decode failure, disconnect, or host
+PID change. Delivery averaged 20.88 fps and fell from 26.09 fps in the first
+half to 17.41 fps in the second. Frame-interval p50/p95/max was
+28.47/141.99/2838.17 ms; request-to-receive p50/p95 was 57.38/249.72 ms,
+and socket-wait p50/p95 was 17.52/128.38 ms. Capture p50/p95 remained
+0.01/0.03 ms and encode p50/p95 remained 21.41/22.55 ms. Payload size rose
+from 277.22 to 312.42 kbit/frame between halves, which alone does not
+explain the delivery decline. Host RSS was 39,808 KiB before, 40,128 KiB
+during, and 41,296 KiB afterward. The agent stayed registered, running, and
+listening. A post-run 30-ping sample had 0% loss and 10.12/27.45/105.36 ms
+minimum/average/maximum RTT. This establishes long-session correctness and
+a serious live frame-pacing gap; it does not isolate whether the worst stalls
+were radio contention, access-point behavior, or another network delay.
