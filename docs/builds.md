@@ -97,3 +97,17 @@ matches the new packaged viewer, and this update did not restart the host.
 The graphical app launched from the new bundle, displayed its computer list
 in a decoded remote desktop capture, and was then closed; the host listener
 remained active.
+
+The 2026-09-24 early frame-request viewer build (`ed33bd1`) was also packaged
+for both macOS architectures. The script verified both app signatures, both
+Info.plists, and archive integrity. The archive SHA-256 is
+`8b5cf9cae6a03f10ea4e9a1766df665c51c37c73a5c4e2ffcc33c1958fcecf69`.
+On the Mac mini, the prior viewer app and stable profile executable were backed
+up as `Ascry.app.pre-pacing-20260924` and `ascry.pre-pacing-20260924`, then the
+new viewer and profile executable were installed. Both installed binaries hash
+to `ba5bbdeb4e264d4646519aec3a50538d022400d2a3ed5d9b49bbea6c423032e7`.
+The separate Mac mini host stayed listening throughout. An authenticated
+600-frame H.264 Wi-Fi stream using the packaged viewer binary decoded every
+frame at 44.84 fps with a 30.76 ms frame-interval p95. This verifies the
+packaged client on the live connection; the Mac mini GUI itself was not measured
+for this particular pacing change.
