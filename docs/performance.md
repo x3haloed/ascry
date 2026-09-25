@@ -913,3 +913,16 @@ the same process and window. Its target returned to 20 Mbit/s and 60 fps after
 the bounded adaptation probes. The reopened host remained listening at PID
 95548 with 39,472 KiB RSS after the viewer was stopped. This tests an active
 host-process interruption and recovery, not boot-time Login Item activation.
+
+A later SIGKILL of the installed Mac mini host showed a remaining unattended
+failure: the main-app Login Item did not relaunch the host within five seconds.
+The host was manually reopened and resumed listening at PID 95867. Apple's
+Service Management model launches a registered main app at login, while a
+managed launch agent can supervise its process. A candidate host bundle now
+contains a `KeepAlive` LaunchAgent and registers it through `SMAppService`.
+On the local Mac, registration reported enabled and `launchctl` showed the
+managed job running twice after the intentionally unconfigured host exited;
+`launchctl kickstart -k` also started the managed job, and unregistration
+removed it. This checks supervision mechanics, not
+Mac mini permissions or authenticated recovery with the candidate. The active
+Mac mini host remains the prior working bundle pending a controlled cutover.

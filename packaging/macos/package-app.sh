@@ -11,9 +11,12 @@ cd "$repository_root"
 cargo build --release --locked --bin ascry --target aarch64-apple-darwin
 cargo build --release --locked --bin ascry --target x86_64-apple-darwin
 
-mkdir -p "$bundle/Contents/MacOS" "$host_bundle/Contents/MacOS"
+mkdir -p "$bundle/Contents/MacOS" "$host_bundle/Contents/MacOS" \
+    "$host_bundle/Contents/Library/LaunchAgents"
 cp packaging/macos/Info.plist "$bundle/Contents/Info.plist"
 cp packaging/macos/Host-Info.plist "$host_bundle/Contents/Info.plist"
+cp packaging/macos/HostAgent.plist \
+    "$host_bundle/Contents/Library/LaunchAgents/dev.ascry.preview.host.agent.plist"
 lipo -create \
     target/aarch64-apple-darwin/release/ascry \
     target/x86_64-apple-darwin/release/ascry \
@@ -31,6 +34,7 @@ for architecture in arm64 x86_64; do
 done
 plutil -lint "$bundle/Contents/Info.plist"
 plutil -lint "$host_bundle/Contents/Info.plist"
+plutil -lint "$host_bundle/Contents/Library/LaunchAgents/dev.ascry.preview.host.agent.plist"
 
 ditto -c -k --sequesterRsrc --keepParent "$bundle" "$archive"
 unzip -tq "$archive"

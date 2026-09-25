@@ -207,17 +207,35 @@ fn restart_installed_host() -> Result<(), Box<dyn Error>> {
     #[cfg(target_os = "macos")]
     {
         let home = PathBuf::from(std::env::var_os("HOME").ok_or("HOME is not available")?);
-        if let Ok(pid) = running_macos_host_agent() {
+        let app = home.join("Applications/Ascry Host.app");
+        if app
+            .join("Contents/Library/LaunchAgents/dev.ascry.preview.host.agent.plist")
+            .exists()
+        {
+            let uid = Command::new("id").arg("-u").output()?;
+            if !uid.status.success() {
+                return Err("could not determine the current macOS user id".into());
+            }
+            let target = format!(
+                "gui/{}/dev.ascry.preview.host.agent",
+                String::from_utf8(uid.stdout)?.trim()
+            );
             run_checked(
-                Command::new("kill").args(["-TERM", &pid.to_string()]),
-                "stop the running macOS host agent",
+                Command::new("launchctl").args(["kickstart", "-k", &target]),
+                "restart the supervised macOS host agent",
+            )?;
+        } else {
+            if let Ok(pid) = running_macos_host_agent() {
+                run_checked(
+                    Command::new("kill").args(["-TERM", &pid.to_string()]),
+                    "stop the running macOS host agent",
+                )?;
+            }
+            run_checked(
+                Command::new("/usr/bin/open").arg("-n").arg(&app),
+                "start the macOS host agent",
             )?;
         }
-        let app = home.join("Applications/Ascry Host.app");
-        run_checked(
-            Command::new("/usr/bin/open").arg("-n").arg(&app),
-            "start the macOS host agent",
-        )?;
     }
     #[cfg(target_os = "windows")]
     {
@@ -451,11 +469,20 @@ pub fn install(config_path: &Path) -> Result<(), Box<dyn Error>> {
         let _config = super::host_config::load(&config_path)?;
         let binary = std::env::current_exe()?.canonicalize()?;
         let _app = macos_app_bundle(&binary)?;
-        crate::macos_login::register()?;
+        if binary.file_name().and_then(|name| name.to_str()) == Some("ascry-host") {
+            crate::macos_login::register()?;
+        } else {
+            let home = PathBuf::from(std::env::var_os("HOME").ok_or("HOME is not available")?);
+            let host = home.join("Applications/Ascry Host.app/Contents/MacOS/ascry-host");
+            run_checked(
+                Command::new(host).arg("register-login-item"),
+                "register the installed Ascry Host launch agent",
+            )?;
+        }
         retire_legacy_macos_launch_agent()?;
         println!("installed_binary: {}", binary.display());
-        println!("installed_service: macOS Login Items");
-        println!("Ascry will start when this user logs in");
+        println!("installed_service: macOS supervised LaunchAgent");
+        println!("Ascry Host will start at login and restart after failure");
         Ok(())
     }
 

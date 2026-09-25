@@ -79,7 +79,27 @@ fn main() {
                 eprintln!("login item registration failed: {error}");
                 std::process::exit(1);
             }
-            println!("login_item_registered: true");
+            println!("host_agent_enabled: true");
+            return;
+        }
+        #[cfg(target_os = "macos")]
+        Some(command) if command == std::ffi::OsStr::new("host-agent-status") => {
+            match macos_login::status() {
+                Ok(status) => println!("host_agent_status: {status}"),
+                Err(error) => {
+                    eprintln!("host agent status failed: {error}");
+                    std::process::exit(1);
+                }
+            }
+            return;
+        }
+        #[cfg(target_os = "macos")]
+        Some(command) if command == std::ffi::OsStr::new("unregister-host-agent") => {
+            if let Err(error) = macos_login::unregister() {
+                eprintln!("host agent unregistration failed: {error}");
+                std::process::exit(1);
+            }
+            println!("host_agent_unregistered: true");
             return;
         }
         Some(command) if command == std::ffi::OsStr::new("capture") => {
