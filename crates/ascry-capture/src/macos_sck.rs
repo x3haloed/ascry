@@ -101,3 +101,21 @@ impl Drop for ScreenCaptureKitCapture {
         unsafe { ascry_sck_close(self.handle.as_ptr()) };
     }
 }
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    #[ignore = "requires macOS Screen Recording permission and a visible display"]
+    fn repeated_open_capture_close() {
+        for _ in 0..10 {
+            let mut source = super::open()
+                .unwrap()
+                .expect("ScreenCaptureKit is available");
+            let frame = source.capture().unwrap();
+            assert_eq!(
+                frame.rgb.len(),
+                usize::from(frame.width) * usize::from(frame.height) * 3
+            );
+        }
+    }
+}
