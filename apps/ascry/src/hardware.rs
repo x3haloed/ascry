@@ -38,8 +38,11 @@ impl fmt::Display for CaptureConversionReport {
     )
 )]
 pub fn probe_video_encoders() -> Result<(), Box<dyn Error>> {
-    #[cfg(not(target_os = "windows"))]
-    return Err("hardware video encoder probing is currently implemented on Windows".into());
+    #[cfg(target_os = "macos")]
+    return probe_macos_video_encoders();
+
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    return Err("hardware video encoder probing is implemented on macOS and Windows".into());
 
     #[cfg(target_os = "windows")]
     unsafe {
@@ -119,6 +122,30 @@ pub fn probe_video_encoders() -> Result<(), Box<dyn Error>> {
         CoTaskMemFree(Some(activations.cast::<c_void>()));
         Ok(())
     }
+}
+
+#[cfg(target_os = "macos")]
+#[allow(unsafe_code, reason = "audited VideoToolbox hardware capability query")]
+fn probe_macos_video_encoders() -> Result<(), Box<dyn Error>> {
+    unsafe extern "C" {
+        fn ascry_vt_h264_hardware_probe(width: i32, height: i32, status: *mut i32) -> i32;
+    }
+
+    let mut any_supported = false;
+    for (width, height) in [(1920, 1080), (2560, 1440), (3024, 1964), (3840, 2160)] {
+        let mut status = 0_i32;
+        let supported =
+            unsafe { ascry_vt_h264_hardware_probe(width, height, &raw mut status) } != 0;
+        any_supported |= supported;
+        println!("hardware_h264_{width}x{height}: {supported}");
+        if !supported {
+            println!("hardware_h264_{width}x{height}_status: {status}");
+        }
+    }
+    if !any_supported {
+        return Err("VideoToolbox did not provide a hardware H.264 encoder".into());
+    }
+    Ok(())
 }
 
 #[cfg_attr(

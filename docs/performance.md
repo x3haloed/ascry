@@ -749,3 +749,18 @@ make that memory comparison preliminary. Ten further authenticated 20-frame
 ScreenCaptureKit sessions all completed at about 24–26 fps, and host resident
 memory stabilized near 199 MiB after the first few reconnects. The temporary
 loopback identities and host were removed after testing.
+
+The current macOS H.264 route uses software OpenH264. On the local 3024×1964
+Mac, a 30-frame deterministic full-motion codec benchmark reached 22.98
+benchmark fps, skipped 16 decoded updates, and had 50.55 ms encode and 20.00
+ms decode p95. A separate VideoToolbox probe explicitly required hardware
+H.264 and succeeded on both the local Mac and the M1 Mac mini at 3024×1964.
+With a static synthetic BGRA frame paced at 60 Hz, the Mac mini submitted and
+received 60 encoded frames in 1.002 seconds; callback latency was 17.47 ms
+p50 and 41.60 ms p95. Flushing each frame before the next submission delivered
+55.31 fps with 17.46/18.28 ms latency p50/p95. These synthetic results prove
+hardware availability and motivate a native capture-to-VideoToolbox path, but
+do not establish its throughput or visual quality under real full-motion
+content. `probe-hardware-codecs` now reports tested H.264 hardware resolutions
+on macOS so the capability can be checked on each host without a temporary
+program.
