@@ -79,3 +79,18 @@ the released image, restarted the host from PID 27024 to PID 20576 in session
 The macOS client-only path was also exercised against a real stable install:
 `upgrade-host` rejected the absent launchd service and left the installed
 binary's SHA-256 unchanged, after which `upgrade-installed` updated it normally.
+
+The current universal macOS app was rebuilt after the client adaptation fix.
+The packaging script verified both architectures in the viewer and bundled
+host, strict code signatures, Info.plists, ZIP integrity, and the extracted
+bundle. On the Mac mini, the previous `~/Applications/Ascry.app` was copied
+to `Ascry.app.pre-adaptation-20260924`; the verified new viewer app replaced
+it without touching the separately installed `Ascry Host.app`. The packaged
+client then completed an authenticated 300-frame H.264 loopback stream at
+55.00 fps and retained the 20 Mbit/s, 60 fps adaptation targets. The host
+listener remained active throughout. The temporary test identity and staged
+archive were removed from the Mac mini after verification.
+The separate stable client binary at
+`~/Library/Application Support/Ascry/ascry`, used by installed profile
+launchers, was also backed up and updated with `upgrade-installed`; its hash
+matches the new packaged viewer, and this update did not restart the host.
