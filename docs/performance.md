@@ -874,3 +874,16 @@ then restored 20 Mbit/s and 60 fps; it delivered 34.81 fps with a 51.52 ms
 frame-interval p95. This preserves quality but does not solve Wi-Fi jitter or
 the remaining gap to loopback performance. The installed Mac mini host binary
 was not changed for this client-side policy test.
+
+The viewer previously waited to decode and draw a received frame before
+requesting its replacement, leaving a two-request H.264 pipeline partly idle.
+On 2026-09-24, a 1,200-frame Wi-Fi A/B/A benchmark of requesting immediately
+after validating the received frame measured 38.74, 36.12, and 43.34 fps.
+The latter two runs had nearly identical payload size per frame (233 kbit in
+the first half and 331 kbit in the second) and encode p50 around 21.3 ms.
+Their frame-interval p95 improved from 46.65 to 33.47 ms and socket-wait p95
+from 34.37 to 24.06 ms. The viewer now replenishes before decode and drawing
+for normal viewing. Automation retains its previous request ordering to
+preserve input-to-capture barriers. Wi-Fi conditions were not controlled,
+so the throughput difference is evidence for the change, not an isolated
+measure of its benefit.

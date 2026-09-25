@@ -1192,6 +1192,20 @@ pub fn benchmark(
             let mut dump = OpenOptions::new().create(true).append(true).open(path)?;
             dump.write_all(response)?;
         }
+        if requests_sent < frame_count {
+            request.clear();
+            let (target_fps, target_bitrate_kbps) = request_targets(requests_sent, &delivery);
+            write_frame_request(
+                FrameRequest {
+                    target_fps,
+                    target_bitrate_kbps,
+                },
+                &mut request,
+            )?;
+            outstanding.push_back(Instant::now());
+            channel.send(&request)?;
+            requests_sent += 1;
+        }
         let decode_started = Instant::now();
         if let Err(error) = decoder.decode(header.codec, header.width, header.height, response) {
             let mut prefix = String::new();
@@ -1234,20 +1248,6 @@ pub fn benchmark(
             first_half_payload_megabits += frame_megabits;
         } else {
             second_half_payload_megabits += frame_megabits;
-        }
-        if requests_sent < frame_count {
-            request.clear();
-            let (target_fps, target_bitrate_kbps) = request_targets(requests_sent, &delivery);
-            write_frame_request(
-                FrameRequest {
-                    target_fps,
-                    target_bitrate_kbps,
-                },
-                &mut request,
-            )?;
-            outstanding.push_back(Instant::now());
-            channel.send(&request)?;
-            requests_sent += 1;
         }
         if frame_index + 1 == split_frame {
             first_half_elapsed = Some(started.elapsed());
@@ -1731,6 +1731,21 @@ fn view_attempt(
         if response.len() != usize::try_from(header.payload_length)? {
             return Err("frame response does not match its declared payload length".into());
         }
+        // Keep the host's two-frame pipeline full while this frame is decoded and drawn.
+        // Automation sends later so its capture barriers retain their request ordering.
+        if driver.is_none() {
+            frame_request.clear();
+            write_frame_request(
+                FrameRequest {
+                    target_fps: cadence.target_fps(),
+                    target_bitrate_kbps: cadence.target_bitrate_bps() / 1_000,
+                },
+                &mut frame_request,
+            )?;
+            outstanding.push_back(Instant::now());
+            transport.sender.send(&frame_request)?;
+            requested_frames += 1;
+        }
         let payload = response;
         let update = decoder.decode(header.codec, header.width, header.height, payload)?;
         let changed = !matches!(&update, DecodedUpdate::Unchanged);
@@ -1800,17 +1815,19 @@ fn view_attempt(
             );
         }
 
-        frame_request.clear();
-        write_frame_request(
-            FrameRequest {
-                target_fps: cadence.target_fps(),
-                target_bitrate_kbps: cadence.target_bitrate_bps() / 1_000,
-            },
-            &mut frame_request,
-        )?;
-        outstanding.push_back(Instant::now());
-        transport.sender.send(&frame_request)?;
-        requested_frames += 1;
+        if driver.is_some() {
+            frame_request.clear();
+            write_frame_request(
+                FrameRequest {
+                    target_fps: cadence.target_fps(),
+                    target_bitrate_kbps: cadence.target_bitrate_bps() / 1_000,
+                },
+                &mut frame_request,
+            )?;
+            outstanding.push_back(Instant::now());
+            transport.sender.send(&frame_request)?;
+            requested_frames += 1;
+        }
 
         interval_frames += 1;
         interval_megabits += f64::from(header.payload_length + 32) * 8.0 / 1_000_000.0;
