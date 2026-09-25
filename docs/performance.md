@@ -834,3 +834,19 @@ network delivery, and client decode; it excludes viewer display scanout and
 physical monitor response. The frame-request barrier can conservatively add
 queued-frame delay. The target app and captures were removed, and the Mac mini
 host was restored to H.264 at 60 fps.
+
+A longer Mac mini H.264 LAN session decoded 5,000/5,000 frames without a
+disconnect at 37.33 average fps. Capture p50/p95 stayed 0.01/0.03 ms,
+encoding was 21.34/22.34 ms, frame interval 24.57/40.65 ms, and
+request-to-receive 40.30/62.37 ms. Sampled host resident memory remained
+roughly 39–41 MiB; process CPU time rose by about 9 seconds over roughly
+90 seconds of active streaming, though this is a coarse process sample.
+The longer run's throughput was lower than the short run, so the benchmark
+now reports both halves separately. A follow-up 2,400-frame run delivered
+32.24 fps in its first half and 33.64 fps in its second, arguing against a
+simple monotonic warmup or thermal slowdown in that session. It had a
+52.84 ms frame-interval p95 and a 432.75 ms maximum, so tail pacing still
+needs work. A 1,200-frame within-session change from 20 to 8 Mbit/s target
+reduced payload from 232.55 to 93.06 kbit/frame, but half-rate throughput
+changed only from 39.11 to 39.66 fps. Bitrate alone was not the limiting
+factor in that run. Desktop activity was uncontrolled across these runs.

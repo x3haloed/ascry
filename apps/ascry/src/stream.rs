@@ -1136,6 +1136,7 @@ pub fn benchmark(
     let mut changed_frames = 0_u16;
     let mut first_half_payload_megabits = 0.0;
     let mut second_half_payload_megabits = 0.0;
+    let mut first_half_elapsed = None;
     let started = Instant::now();
     let request_depth = u16::try_from(frame_request_depth(selection.mode))?;
     let mut adaptation_warmup = if adaptive { request_depth } else { 0 };
@@ -1248,6 +1249,9 @@ pub fn benchmark(
             channel.send(&request)?;
             requests_sent += 1;
         }
+        if frame_index + 1 == split_frame {
+            first_half_elapsed = Some(started.elapsed());
+        }
     }
     send_disconnect(&mut channel)?;
     round_trip.sort_unstable();
@@ -1281,9 +1285,18 @@ pub fn benchmark(
         "bandwidth_mbps: {:.2}",
         payload_megabits / elapsed.as_secs_f64()
     );
-    if final_bitrate_kbps.is_some() {
+    if let Some(first_half_elapsed) = first_half_elapsed {
         let first_frames = split_frame.max(1);
         let second_frames = frame_count.saturating_sub(split_frame).max(1);
+        let second_half_elapsed = elapsed.saturating_sub(first_half_elapsed);
+        println!(
+            "first_half_delivered_fps: {:.2}",
+            f64::from(first_frames) / first_half_elapsed.as_secs_f64()
+        );
+        println!(
+            "second_half_delivered_fps: {:.2}",
+            f64::from(second_frames) / second_half_elapsed.as_secs_f64()
+        );
         println!(
             "first_payload_kbits_per_frame: {:.2}",
             first_half_payload_megabits * 1_000.0 / f64::from(first_frames)
