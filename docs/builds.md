@@ -94,3 +94,6 @@ The separate stable client binary at
 `~/Library/Application Support/Ascry/ascry`, used by installed profile
 launchers, was also backed up and updated with `upgrade-installed`; its hash
 matches the new packaged viewer, and this update did not restart the host.
+The graphical app launched from the new bundle, displayed its computer list
+in a decoded remote desktop capture, and was then closed; the host listener
+remained active.
