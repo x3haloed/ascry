@@ -730,3 +730,22 @@ The release build passed the full macOS workspace tests and strict Clippy,
 compiled for both Apple Silicon and Intel, and produced a signed universal
 archive that passed bundle and ZIP verification. A permission-bearing local
 Mac completed ten consecutive ScreenCaptureKit open/capture/close cycles.
+
+An authenticated loopback stream on that same 3024×1964 Mac compared the two
+backends in separate host processes against the same client and 30 fps limit.
+All 240 frames changed in each run while the desktop contained animation.
+ScreenCaptureKit delivered 27.29 fps with 36.37/37.79 ms frame-interval
+p50/p95 and 1.22/2.23 ms capture p50/p95. Core Graphics delivered 12.59 fps
+with 78.80/85.42 ms frame-interval p50/p95 and 59.45/65.39 ms capture
+p50/p95. This measures encrypted delivery and encoding, not just repeated
+reads of a retained image. It is still not a deterministic motion or input
+latency workload.
+
+In a second 120-frame run, ScreenCaptureKit delivered 26.67 fps and Core
+Graphics 12.76 fps. The host consumed 0.548 versus 0.644 CPU cores on average
+during those runs. Sampled peak resident memory was 206.5 versus 899.2 MiB,
+respectively; the separate host processes and differing prior session history
+make that memory comparison preliminary. Ten further authenticated 20-frame
+ScreenCaptureKit sessions all completed at about 24–26 fps, and host resident
+memory stabilized near 199 MiB after the first few reconnects. The temporary
+loopback identities and host were removed after testing.
