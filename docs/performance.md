@@ -965,3 +965,11 @@ Mbit/s run also improved in its second half, from 23.37 to 37.88 fps. A later
 30-ping sample averaged 20.15 ms with a 119.02 ms maximum. These observations
 do not justify permanently reducing image quality. The agent remained running
 with about 39 MiB RSS after the tests.
+
+The `doctor host` capture check runs in its own process. On the Mac mini over
+SSH it was denied by macOS privacy controls even while the installed LaunchAgent
+streamed successfully, so the diagnostic error now names that process scope and
+explicitly avoids treating its result as the installed agent's permission
+state. A temporary ARM release binary produced the clarified error on the Mac
+mini, was removed, and left the installed listener running. Full workspace
+tests and strict Clippy passed for the diagnostic change.

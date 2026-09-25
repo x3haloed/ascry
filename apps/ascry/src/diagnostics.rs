@@ -11,7 +11,21 @@ pub fn host(config_path: &Path) -> Result<(), Box<dyn Error>> {
         return Err("host bind address did not resolve".into());
     }
     let capture_started = Instant::now();
-    let frame = ascry_capture::capture_physical_console(config.display.as_deref())?;
+    let frame = ascry_capture::capture_physical_console(config.display.as_deref()).map_err(
+        |error| -> Box<dyn Error> {
+            #[cfg(target_os = "macos")]
+            {
+                format!(
+                    "doctor host could not capture in this process; the installed Ascry Host may have different macOS privacy permissions: {error}"
+                )
+                .into()
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                error
+            }
+        },
+    )?;
     let capture_elapsed = capture_started.elapsed();
     let _input = ascry_input::open_physical_console(config.display.as_deref())?;
 
