@@ -926,3 +926,14 @@ managed job running twice after the intentionally unconfigured host exited;
 removed it. This checks supervision mechanics, not
 Mac mini permissions or authenticated recovery with the candidate. The active
 Mac mini host remains the prior working bundle pending a controlled cutover.
+
+A reversible Mac mini cutover trial then installed the signed candidate at the
+stable host-app path, registered its LaunchAgent, and observed status `enabled`.
+The candidate did not open its listener; a direct `doctor host` invocation
+reported that macOS denied display capture. The trial restored the prior app,
+re-registered its Login Item, and reopened the host. A fresh authenticated
+120-frame H.264 stream decoded every frame at 42.06 fps after rollback. The
+temporary test identity copy and failed candidate app were removed; the verified
+candidate remains staged. The remaining step is a person regranting Screen &
+System Audio Recording and Accessibility to the updated host app during a
+planned cutover, then testing its automatic restart and authenticated stream.
