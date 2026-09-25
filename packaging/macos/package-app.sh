@@ -25,8 +25,10 @@ chmod 755 "$host_bundle/Contents/MacOS/ascry-host"
 codesign --force --deep --sign - "$host_bundle"
 codesign --force --deep --sign - "$bundle"
 codesign --verify --deep --strict "$bundle"
-lipo "$bundle/Contents/MacOS/ascry" -verify_arch arm64 x86_64
-lipo "$host_bundle/Contents/MacOS/ascry-host" -verify_arch arm64 x86_64
+for architecture in arm64 x86_64; do
+    lipo "$bundle/Contents/MacOS/ascry" -verify_arch "$architecture"
+    lipo "$host_bundle/Contents/MacOS/ascry-host" -verify_arch "$architecture"
+done
 plutil -lint "$bundle/Contents/Info.plist"
 plutil -lint "$host_bundle/Contents/Info.plist"
 
