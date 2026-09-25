@@ -818,3 +818,19 @@ measure input-to-photon latency or long-duration thermal behavior. The
 temporary window and captured image were removed. The installed Mac mini
 host remains on the new H.264 configuration with its prior configuration and
 app bundle backed up for rollback.
+
+To measure authenticated input-to-decoded-image latency, the real viewer
+driver gained a `watch_pixel` command. A temporary AppKit window on the Mac
+mini changed its solid red or green content on each remotely sent Space key.
+The driver waited for a frame requested after the input, decoded it, and
+reported when a center pixel reached the expected color. Ten alternating
+cycles succeeded on each media mode at 2560×1440 over the same LAN path.
+For hardware H.264 at 60 fps, send-to-decoded-image latency was 69.99–129.56
+ms, median 81.49 ms. For ScreenCaptureKit/Adaptive QOI at 30 fps, it was
+118.44–227.29 ms, median 138.60 ms. The first cycle was slower in both modes;
+the remaining nine ranged 69.99–92.18 ms for H.264 and 118.44–211.82 ms
+for QOI. This includes host input handling, app redraw, capture, compression,
+network delivery, and client decode; it excludes viewer display scanout and
+physical monitor response. The frame-request barrier can conservatively add
+queued-frame delay. The target app and captures were removed, and the Mac mini
+host was restored to H.264 at 60 fps.

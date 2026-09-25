@@ -255,10 +255,7 @@ fn open_host_video_source(
                 })();
                 match startup {
                     Ok(encoder) => {
-                        return Ok(Box::new(MacOsHardwareVideoSource {
-                            capture,
-                            encoder,
-                        }));
+                        return Ok(Box::new(MacOsHardwareVideoSource { capture, encoder }));
                     }
                     Err(error) => {
                         eprintln!("macOS native H.264 startup failed: {error}; using software");

@@ -46,6 +46,15 @@ enum Command {
     Capture {
         id: u64,
     },
+    WatchPixel {
+        id: u64,
+        x: u16,
+        y: u16,
+        r: u8,
+        g: u8,
+        b: u8,
+        tolerance: u8,
+    },
     Release {
         id: u64,
     },
@@ -71,6 +80,7 @@ impl Command {
             | Self::Scroll { id, .. }
             | Self::Paste { id, .. }
             | Self::Capture { id }
+            | Self::WatchPixel { id, .. }
             | Self::Release { id }
             | Self::Close { id } => id,
         }
@@ -81,6 +91,7 @@ pub(super) struct Driver {
     commands: Receiver<Result<Command, String>>,
     directory: PathBuf,
     pending_capture: Option<(u64, u64)>,
+    pending_pixel: Option<PixelWatch>,
     last_id: Option<u64>,
     started: Instant,
     ready: bool,
@@ -129,6 +140,7 @@ impl Driver {
             commands,
             directory: directory.to_owned(),
             pending_capture: None,
+            pending_pixel: None,
             last_id: None,
             started: Instant::now(),
             ready: false,
@@ -142,7 +154,7 @@ impl Driver {
         requested: u64,
     ) -> Result<bool, Box<dyn Error>> {
         // One pending capture is a barrier: subsequent commands cannot alter its frame.
-        if self.pending_capture.is_some() {
+        if self.pending_capture.is_some() || self.pending_pixel.is_some() {
             return Ok(true);
         }
         for _ in 0..32 {
@@ -195,6 +207,29 @@ impl Driver {
                     self.pending_capture = Some((id, requested + 1));
                     return Ok(true);
                 }
+                Command::WatchPixel {
+                    x,
+                    y,
+                    r,
+                    g,
+                    b,
+                    tolerance,
+                    ..
+                } => {
+                    if x >= width || y >= height {
+                        return Err("watched pixel is outside the received desktop".into());
+                    }
+                    self.pending_pixel = Some(PixelWatch {
+                        id,
+                        x,
+                        y,
+                        rgb: [r, g, b],
+                        tolerance,
+                        minimum_sequence: requested + 1,
+                        started: Instant::now(),
+                    });
+                    return Ok(true);
+                }
                 Command::Close { .. } => unreachable!("handled above"),
             };
             if let Some(event) = event {
@@ -227,6 +262,36 @@ impl Driver {
                 self.emit(json!({"event":"capture", "id":id, "sequence":sequence, "path":path}))?;
             }
         }
+        if let Some(watch) = &self.pending_pixel {
+            if sequence >= watch.minimum_sequence {
+                if watch.x >= header.width || watch.y >= header.height {
+                    return Err("watched pixel is outside the current frame".into());
+                }
+                let index = usize::from(watch.y) * usize::from(header.width) + usize::from(watch.x);
+                let pixel = *pixels
+                    .get(index)
+                    .ok_or("watched pixel is outside the frame")?;
+                let actual = [
+                    ((pixel >> 16) & 0xff) as u8,
+                    ((pixel >> 8) & 0xff) as u8,
+                    (pixel & 0xff) as u8,
+                ];
+                if actual
+                    .iter()
+                    .zip(watch.rgb)
+                    .all(|(channel, expected)| channel.abs_diff(expected) <= watch.tolerance)
+                {
+                    self.emit(json!({"event":"pixel_observed", "id":watch.id,
+                        "sequence":sequence, "x":watch.x, "y":watch.y,
+                        "actual":actual, "watch_elapsed_us":watch.started.elapsed().as_micros()}))?;
+                    self.pending_pixel = None;
+                } else if watch.started.elapsed().as_secs() >= 5 {
+                    return Err(
+                        "watched pixel did not reach the target color within five seconds".into(),
+                    );
+                }
+            }
+        }
         Ok(())
     }
 
@@ -236,6 +301,16 @@ impl Driver {
         writeln!(stdout, "ASCRY_DRIVER {value}")?;
         stdout.flush()
     }
+}
+
+struct PixelWatch {
+    id: u64,
+    x: u16,
+    y: u16,
+    rgb: [u8; 3],
+    tolerance: u8,
+    minimum_sequence: u64,
+    started: Instant,
 }
 
 fn pointer_event(x: u16, y: u16, width: u16, height: u16) -> Result<InputEvent, Box<dyn Error>> {

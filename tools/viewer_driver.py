@@ -56,7 +56,8 @@ class ViewerDriver:
         request = {"id": self.next_id, "action": action, **fields}
         self.process.stdin.write(json.dumps(request, ensure_ascii=False) + "\n")
         self.process.stdin.flush()
-        return self.wait_for({"capture": "capture", "close": "closing"}.get(action, "input_sent"), self.next_id)
+        return self.wait_for({"capture": "capture", "watch_pixel": "pixel_observed",
+                              "close": "closing"}.get(action, "input_sent"), self.next_id)
 
     def click(self, x, y):
         self.command("move", x=x, y=y)

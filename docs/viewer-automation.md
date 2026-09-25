@@ -32,7 +32,8 @@ captures; the `ready` event supplies its width and height.
 {"id":8,"action":"scroll","horizontal":0,"vertical":1}
 {"id":9,"action":"paste","text":"hello — café λ"}
 {"id":10,"action":"release"}
-{"id":11,"action":"close"}
+{"id":11,"action":"watch_pixel","x":800,"y":500,"r":255,"g":0,"b":0,"tolerance":20}
+{"id":12,"action":"close"}
 ```
 
 `paste` sends UTF-8 through
@@ -56,12 +57,20 @@ while driving the viewer. Events include:
 - `input_sent`: command `id`; indicates the authenticated send completed.
 - `frame`: sequence number, capture/encode microseconds, payload bytes.
 - `capture`: command `id`, frame sequence, and output path.
+- `pixel_observed`: command `id`, frame sequence, actual RGB value, and elapsed
+  microseconds from starting a `watch_pixel` command to decoding the first
+  matching frame. The watch begins after preceding input and ignores frames
+  already in flight; it fails after five seconds without a match.
 - `closing`: acknowledgment of an explicit close command.
 
 Every record includes monotonic `elapsed_us` since driver startup. Input send
 acknowledgments are not host input acknowledgments or input-to-photon timings.
 Frame events describe decoded viewer content, not the physical monitor's
 scanout. Hardware input and output latency are outside these measurements.
+With a visual target that changes color in response to remote input,
+`watch_pixel` measures authenticated input-send to decoded-image latency.
+Its frame barrier conservatively includes queued frames and its result still
+excludes viewer display scanout and physical monitor latency.
 
 A capture waits for a frame request issued after preceding commands; frames
 already in flight cannot satisfy it. Later commands wait behind the capture.
