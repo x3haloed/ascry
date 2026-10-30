@@ -41,17 +41,74 @@ images independently showed the window movement. Dragging used 60 movement
 steps over one second; delivery was 37.99 and 30.02 fps, with interval p95 of
 37.29 and 61.55 ms respectively.
 
-A native computer-use instantaneous drag remains unresolved. Temporary,
+A native computer-use instantaneous drag initially remained unresolved. Temporary,
 bounded pointer tracing showed button-down, a single position jump, and
 button-up dequeued together; the window did not move. The trace was removed.
-The paced driver test proves the host's drag path, not the ordinary viewer's
-reliability for fast gestures. Further work should compare timed native gestures
-and host event consumption before adding delays or claiming mouse parity.
+The paced driver test proved the host's drag path, not the ordinary viewer's
+reliability for fast gestures. The follow-up below adds an independent native
+control and separates this result from Ascry-specific failures.
 
 Next acceptance work: repeated ordinary viewer dragging, rapid clicks and double
 clicks, held modifiers across focus loss and reconnect, and a controlled motion
 workload for end-to-end latency and pacing. Registration success alone must not
 stand in for a running, capturing, controllable host.
+
+### Follow-up: native click recognition and fractional scrolling
+
+A disposable native AppKit target now records its last 128 mouse events,
+window position, draggable-square position, and native text selection. Its
+observation file is replaced atomically rather than appended. The source is
+`tools/macos_mouse_target.swift`; `tools/macos_mouse_trial.py` sends input through
+the actual authenticated viewer driver and reads only this target's observations
+over SSH.
+
+Twenty initial remote trials varied the pause before and after a single drag
+movement from zero to 100 ms. All ten content-square trials moved the expected
+120 pixels; all ten one-movement native-title drags moved zero pixels. Two
+movement steps moved a native window 60 pixels and eight moved it 105 pixels.
+A local copy of the same target, driven directly by computer use without Ascry,
+also received down/drag/up and moved zero pixels for the single-jump title drag.
+Its movement deltas were also zero. This invalidates the earlier inference that
+the instantaneous title-bar result established an Ascry defect; no artificial
+production delays were added to compensate for it.
+
+The target exposed a separate real defect: the old Mac injector delivered
+click counts `1,0,1,0` for two quick down/up pairs. A standard native text view
+selected no word. The updated injector maintains a session-owned sequence per
+button, uses `NSEvent.doubleClickInterval`, allows four points of positional
+tolerance, and stamps the same count on each down/up pair. A drag, distant
+press, timeout, or ReleaseAll breaks the sequence. Counts are inferred from
+host receipt time under protocol v5, so extreme network jitter can still affect
+multi-click grouping; source-side timing/count transport is not claimed.
+
+After one controlled host update and owner regrant of macOS privacy permissions,
+the authenticated remote trial observed counts `1,1,2,2` and selected the word
+`double` in the native text view. ReleaseAll followed by another click produced
+`1,1`. A burst content drag moved 120.04 pixels, within normalized-coordinate
+rounding. All three acceptance checks passed. The ordinary native viewer was
+then independently driven through its local AppKit input path: double-clicking
+selected the same word in the returned image, and an instantaneous drag visibly
+moved the square by 80 remote pixels. This covers the viewer path as well as the
+host injection boundary.
+
+Three further independent sessions passed native word selection, click-sequence
+reset, burst content dragging, and return dragging (12 acceptance checks).
+The repeatable fixture places the square on a separate row from the text view
+and restores it after each drag, preventing the target itself from becoming
+occluded by another control during repeated runs.
+
+The Mac viewer also previously rounded every small wheel delta independently,
+discarding slow precise-trackpad motion. It now retains fractional remainders
+per axis, sends only whole accumulated steps, and clears remainders on focus
+loss or queue-overflow release. Focused tests cover accumulation, direction
+changes, and non-finite input. This mathematical path is verified; a physical
+trackpad slow-scroll trial remains outstanding. Simultaneously held buttons now
+select their Quartz drag type and button together.
+
+Workspace tests, strict Clippy, formatting, and the release build passed. The
+updated Mac mini host remains at `~/Applications/Ascry Host.app`; the previous
+working build is retained at
+`~/Repos/ascry/work/mouse-reliability/Ascry Host.before-clicks.app`.
 
 These are dated observations from real hardware, not release targets. Repeat
 the documented commands after changes to capture, representation, transport,

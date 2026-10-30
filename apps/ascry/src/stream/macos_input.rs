@@ -29,6 +29,8 @@ pub(super) struct Input {
     modifiers: HashSet<u16>,
     pointer: Option<(u16, u16)>,
     paste_down: bool,
+    wheel_horizontal: WheelAxis,
+    wheel_vertical: WheelAxis,
     // AppKit and the monitor's queue are confined to the desktop thread.
     _main_thread: PhantomData<Rc<()>>,
 }
@@ -46,6 +48,8 @@ impl Input {
             modifiers: HashSet::new(),
             pointer: None,
             paste_down: false,
+            wheel_horizontal: WheelAxis::default(),
+            wheel_vertical: WheelAxis::default(),
             _main_thread: PhantomData,
         })
     }
@@ -62,6 +66,8 @@ impl Input {
                 self.modifiers.clear();
                 self.pointer = None;
                 self.paste_down = false;
+                self.wheel_horizontal = WheelAxis::default();
+                self.wheel_vertical = WheelAxis::default();
                 continue;
             }
             for transition in modifier_transitions(&self.modifiers, event.flags) {
@@ -129,13 +135,19 @@ impl Input {
                         )?;
                     }
                 }
-                4 => send_input(
-                    sender,
-                    InputEvent::Scroll {
-                        horizontal: wheel(event.x),
-                        vertical: wheel(event.y),
-                    },
-                )?,
+                4 => {
+                    let horizontal = self.wheel_horizontal.push(event.x);
+                    let vertical = self.wheel_vertical.push(event.y);
+                    if horizontal != 0 || vertical != 0 {
+                        send_input(
+                            sender,
+                            InputEvent::Scroll {
+                                horizontal,
+                                vertical,
+                            },
+                        )?;
+                    }
+                }
                 _ => {}
             }
         }
@@ -174,14 +186,25 @@ fn modifier_transitions(previous: &HashSet<u16>, flags: u32) -> Vec<InputEvent> 
 fn normalize(value: f64) -> u16 {
     (value.clamp(0.0, 1.0) * f64::from(u16::MAX)).round() as u16
 }
-#[allow(
-    clippy::cast_possible_truncation,
-    reason = "bounded native wheel deltas"
-)]
-fn wheel(value: f64) -> i16 {
-    value
-        .round()
-        .clamp(f64::from(i16::MIN), f64::from(i16::MAX)) as i16
+#[derive(Default)]
+struct WheelAxis {
+    remainder: f64,
+}
+
+impl WheelAxis {
+    #[allow(
+        clippy::cast_possible_truncation,
+        reason = "finite clamped wheel steps"
+    )]
+    fn push(&mut self, delta: f64) -> i16 {
+        if !delta.is_finite() {
+            return 0;
+        }
+        let total = (self.remainder + delta).clamp(f64::from(i16::MIN), f64::from(i16::MAX));
+        let steps = total.trunc() as i16;
+        self.remainder = total - f64::from(steps);
+        steps
+    }
 }
 
 /// Launch through `AppKit` so macOS registers the viewer as an application instance.
@@ -204,6 +227,20 @@ pub(crate) fn launch_viewer(profile: &std::path::Path) -> Result<(), Box<dyn Err
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn small_trackpad_deltas_accumulate_without_inventing_steps() {
+        let mut axis = WheelAxis::default();
+        let total: i32 = (0..10).map(|_| i32::from(axis.push(0.125))).sum();
+        assert_eq!(total, 1);
+        assert!((axis.remainder - 0.25).abs() < f64::EPSILON);
+        assert_eq!(axis.push(-0.25), 0);
+        assert_eq!(axis.push(-1.5), -1);
+        assert_eq!(axis.push(-0.5), -1);
+        assert_eq!(axis.push(f64::NAN), 0);
+        assert_eq!(axis.push(f64::INFINITY), 0);
+        assert_eq!(axis.push(1.0), 1);
+    }
     #[test]
     fn shortcut_modifiers_release_even_when_press_and_release_share_a_poll() {
         let mut held = HashSet::new();

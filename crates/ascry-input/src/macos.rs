@@ -1,10 +1,12 @@
 use std::collections::HashSet;
 use std::error::Error;
+use std::time::{Duration, Instant};
 
 use ascry_protocol::{InputEvent, PointerButton};
 use core_graphics::display::CGDisplay;
 use core_graphics::event::{
-    CGEvent, CGEventFlags, CGEventTapLocation, CGEventType, CGMouseButton, ScrollEventUnit,
+    CGEvent, CGEventFlags, CGEventTapLocation, CGEventType, CGMouseButton, EventField,
+    ScrollEventUnit,
 };
 use core_graphics::event_source::{CGEventSource, CGEventSourceStateID};
 use core_graphics::geometry::CGPoint;
@@ -17,6 +19,76 @@ pub struct MacOsInput {
     held_buttons: HashSet<PointerButton>,
     position: CGPoint,
     clipboard: Option<arboard::Clipboard>,
+    clicks: [ButtonClicks; 3],
+    double_click_interval: Duration,
+}
+
+/// Quartz does not infer multi-click counts for independently created events.
+/// Keep one sequence per button, owned by this authorized session.
+#[derive(Default)]
+struct ButtonClicks {
+    last_press: Option<Instant>,
+    position: (f64, f64),
+    count: i64,
+    down: bool,
+    dragged: bool,
+}
+
+impl ButtonClicks {
+    fn press(&mut self, position: CGPoint, now: Instant, interval: Duration) -> i64 {
+        if self.down {
+            return self.count;
+        }
+        let nearby = (position.x - self.position.0).abs() <= 4.0
+            && (position.y - self.position.1).abs() <= 4.0;
+        let timely = self
+            .last_press
+            .is_some_and(|last| now.saturating_duration_since(last) <= interval);
+        self.count = if timely && nearby && !self.dragged {
+            self.count.saturating_add(1)
+        } else {
+            1
+        };
+        self.position = (position.x, position.y);
+        self.last_press = Some(now);
+        self.down = true;
+        self.dragged = false;
+        self.count
+    }
+
+    fn moved(&mut self, position: CGPoint) {
+        if self.down
+            && ((position.x - self.position.0).abs() > 4.0
+                || (position.y - self.position.1).abs() > 4.0)
+        {
+            self.dragged = true;
+        }
+    }
+
+    fn release(&mut self) -> i64 {
+        self.down = false;
+        self.count.max(1)
+    }
+}
+
+fn button_index(button: PointerButton) -> usize {
+    match button {
+        PointerButton::Left => 0,
+        PointerButton::Middle => 1,
+        PointerButton::Right => 2,
+    }
+}
+
+fn pointer_motion(buttons: &HashSet<PointerButton>) -> (CGEventType, CGMouseButton) {
+    if buttons.contains(&PointerButton::Left) {
+        (CGEventType::LeftMouseDragged, CGMouseButton::Left)
+    } else if buttons.contains(&PointerButton::Right) {
+        (CGEventType::RightMouseDragged, CGMouseButton::Right)
+    } else if buttons.contains(&PointerButton::Middle) {
+        (CGEventType::OtherMouseDragged, CGMouseButton::Center)
+    } else {
+        (CGEventType::MouseMoved, CGMouseButton::Left)
+    }
 }
 
 impl MacOsInput {
@@ -40,6 +112,10 @@ impl MacOsInput {
             held_buttons: HashSet::new(),
             position,
             clipboard: None,
+            clicks: Default::default(),
+            double_click_interval: Duration::from_secs_f64(
+                objc2_app_kit::NSEvent::doubleClickInterval(),
+            ),
         })
     }
 
@@ -52,7 +128,7 @@ impl MacOsInput {
         Ok(())
     }
 
-    fn post_button(&self, button: PointerButton, pressed: bool) -> Result<(), Box<dyn Error>> {
+    fn post_button(&mut self, button: PointerButton, pressed: bool) -> Result<(), Box<dyn Error>> {
         let (mouse_button, down, up) = match button {
             PointerButton::Left => (
                 CGMouseButton::Left,
@@ -77,6 +153,13 @@ impl MacOsInput {
             mouse_button,
         )
         .map_err(|()| "macOS could not create a pointer-button event")?;
+        let clicks = &mut self.clicks[button_index(button)];
+        let count = if pressed {
+            clicks.press(self.position, Instant::now(), self.double_click_interval)
+        } else {
+            clicks.release()
+        };
+        event.set_integer_value_field(EventField::MOUSE_EVENT_CLICK_STATE, count);
         event.set_flags(modifier_flags(&self.held_keys, None));
         event.post(CGEventTapLocation::HID);
         Ok(())
@@ -100,25 +183,15 @@ impl InputInjector for MacOsInput {
                     bounds.origin.x + bounds.size.width * f64::from(x) / f64::from(u16::MAX),
                     bounds.origin.y + bounds.size.height * f64::from(y) / f64::from(u16::MAX),
                 );
+                for clicks in &mut self.clicks {
+                    clicks.moved(self.position);
+                }
+                let (event_type, mouse_button) = pointer_motion(&self.held_buttons);
                 let event = CGEvent::new_mouse_event(
                     self.source.clone(),
-                    if self.held_buttons.contains(&PointerButton::Left) {
-                        CGEventType::LeftMouseDragged
-                    } else if self.held_buttons.contains(&PointerButton::Right) {
-                        CGEventType::RightMouseDragged
-                    } else if self.held_buttons.contains(&PointerButton::Middle) {
-                        CGEventType::OtherMouseDragged
-                    } else {
-                        CGEventType::MouseMoved
-                    },
+                    event_type,
                     self.position,
-                    if self.held_buttons.contains(&PointerButton::Right) {
-                        CGMouseButton::Right
-                    } else if self.held_buttons.contains(&PointerButton::Middle) {
-                        CGMouseButton::Center
-                    } else {
-                        CGMouseButton::Left
-                    },
+                    mouse_button,
                 )
                 .map_err(|()| "macOS could not create a pointer event")?;
                 event.set_flags(modifier_flags(&self.held_keys, None));
@@ -170,6 +243,7 @@ impl InputInjector for MacOsInput {
         for button in buttons {
             self.post_button(button, false)?;
         }
+        self.clicks = Default::default();
         Ok(())
     }
 
@@ -310,6 +384,50 @@ mod tests {
 
     use super::{MacOsInput, hid_to_keycode};
     use crate::InputInjector;
+
+    #[test]
+    fn simultaneous_buttons_keep_drag_type_and_button_consistent() {
+        use super::pointer_motion;
+        use ascry_protocol::PointerButton::{Left, Middle, Right};
+        use core_graphics::event::{CGEventType, CGMouseButton};
+        use std::collections::HashSet;
+        assert!(matches!(
+            pointer_motion(&HashSet::from([Left, Right])),
+            (CGEventType::LeftMouseDragged, CGMouseButton::Left)
+        ));
+        assert!(matches!(
+            pointer_motion(&HashSet::from([Right, Middle])),
+            (CGEventType::RightMouseDragged, CGMouseButton::Right)
+        ));
+        assert!(matches!(
+            pointer_motion(&HashSet::from([Middle])),
+            (CGEventType::OtherMouseDragged, CGMouseButton::Center)
+        ));
+    }
+
+    #[test]
+    fn click_sequences_preserve_up_counts_and_reset_after_drags_distance_and_timeout() {
+        use super::ButtonClicks;
+        use core_graphics::geometry::CGPoint;
+        use std::time::Instant;
+        let now = Instant::now();
+        let interval = Duration::from_millis(500);
+        let point = CGPoint::new(100.0, 200.0);
+        let mut clicks = ButtonClicks::default();
+        assert_eq!(clicks.press(point, now, interval), 1);
+        assert_eq!(clicks.press(point, now, interval), 1); // duplicate down
+        assert_eq!(clicks.release(), 1);
+        assert_eq!(clicks.press(point, now + interval / 2, interval), 2);
+        assert_eq!(clicks.release(), 2);
+        assert_eq!(clicks.press(point, now + interval * 2, interval), 1);
+        clicks.release();
+        let elsewhere = CGPoint::new(200.0, 200.0);
+        assert_eq!(clicks.press(elsewhere, now + interval * 2, interval), 1);
+        clicks.moved(point);
+        clicks.moved(elsewhere); // returning must not undo the drag
+        clicks.release();
+        assert_eq!(clicks.press(elsewhere, now + interval * 2, interval), 1);
+    }
 
     #[test]
     fn modifier_release_clears_flags_before_the_next_event() {

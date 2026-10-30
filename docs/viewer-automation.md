@@ -1,5 +1,52 @@
 # Driving the viewer locally
 
+## Native macOS mouse regression target
+
+`tools/macos_mouse_target.swift` is a disposable native window with a draggable
+square and a standard selectable text view. Build it on a Mac and launch its
+app bundle on the host, passing an absolute path for its observation JSON.
+The target needs no capture or input-injection permissions. It retains at most
+128 event observations and overwrites its state file; it does not record the
+rest of the desktop.
+
+For example, on the host from the repository root:
+
+```sh
+mouse_trial_root=$(mktemp -d "${TMPDIR:-/tmp}/ascry-mouse.XXXXXX")
+mkdir -p "$mouse_trial_root/MouseTarget.app/Contents/MacOS"
+swiftc tools/macos_mouse_target.swift \
+  -o "$mouse_trial_root/MouseTarget.app/Contents/MacOS/mouse-target"
+python3 - "$mouse_trial_root/MouseTarget.app/Contents/Info.plist" <<'PY'
+import plistlib, sys
+with open(sys.argv[1], 'wb') as output:
+    plistlib.dump(dict(CFBundleExecutable='mouse-target',
+                      CFBundleIdentifier='dev.ascry.mouse-test',
+                      CFBundleName='Ascry Mouse Test',
+                      CFBundlePackageType='APPL'), output)
+PY
+codesign --force --sign - "$mouse_trial_root/MouseTarget.app"
+open -n "$mouse_trial_root/MouseTarget.app" --args "$mouse_trial_root/state.json"
+printf '%s\n' "$mouse_trial_root/state.json"
+```
+
+With that window in front and other Ascry viewers disconnected, run on the client:
+
+```sh
+python3 tools/macos_mouse_trial.py CLIENT_PROFILE NEW_OUTPUT_DIRECTORY \
+  --state-ssh user@host --state-path ABSOLUTE_HOST_STATE_JSON
+```
+
+The trial sends real pointer input to the host and tests native double-click
+word selection, ReleaseAll resetting click counts, and a burst content drag.
+It also reports one-, two-, and eight-movement native title-bar drags as
+characterization, not pass/fail gates. The directly driven local control also
+loses the first title-bar movement, so treating that observation alone as a
+remote-input regression gives a false positive. Only the disposable target
+window is moved; close it after the trial. `report.json` and the ordinary driver
+log are retained in the new output directory.
+
+## Viewer driver
+
 `ascry drive CLIENT_CONFIG_PATH NEW_OUTPUT_DIRECTORY` opens the real native
 viewer with an explicit stdin automation driver. Use it for repeatable input,
 frame, and recovery tests when OS desktop automation cannot drive the window.
