@@ -23,6 +23,13 @@ pub struct EncodedUpdate {
 
 pub enum DecodedUpdate {
     Unchanged,
+    /// Packed 0x00RRGGBB pixels ready for presentation. Used by the macOS
+    /// hardware decoder to avoid an intermediate three-byte RGB allocation.
+    FullRgb32 {
+        width: u16,
+        height: u16,
+        pixels: Vec<u32>,
+    },
     FullRgb {
         width: u16,
         height: u16,

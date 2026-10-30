@@ -8,6 +8,20 @@
 #include <string.h>
 #include <time.h>
 
+// One specification authority for probing and encoding. Experimental low-latency
+// rate control is separate from the RealTime property; benchmark before enabling.
+static CFDictionaryRef ascry_encoder_specification(void) {
+    const void *keys[] = {
+        kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder,
+        kVTVideoEncoderSpecification_EnableLowLatencyRateControl
+    };
+    const void *values[] = {kCFBooleanTrue, kCFBooleanTrue};
+    const char *setting = getenv("ASCRY_MACOS_LOW_LATENCY");
+    CFIndex count = setting && strcmp(setting, "1") == 0 ? 2 : 1;
+    return CFDictionaryCreate(NULL, keys, values, count,
+        &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+}
+
 // Requiring hardware in the encoder specification makes a successful session
 // a direct capability check rather than an implicit software fallback.
 int ascry_vt_h264_hardware_probe(int32_t width, int32_t height, int32_t *status_out) {
@@ -15,11 +29,7 @@ int ascry_vt_h264_hardware_probe(int32_t width, int32_t height, int32_t *status_
         return 0;
     }
     *status_out = -1;
-    const void *keys[] = {kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder};
-    const void *values[] = {kCFBooleanTrue};
-    CFDictionaryRef specification = CFDictionaryCreate(
-        NULL, keys, values, 1, &kCFTypeDictionaryKeyCallBacks,
-        &kCFTypeDictionaryValueCallBacks);
+    CFDictionaryRef specification = ascry_encoder_specification();
     if (!specification) {
         return 0;
     }
@@ -90,11 +100,7 @@ void *ascry_vt_h264_open(int32_t width, int32_t height, int32_t fps,
     pthread_mutex_init(&encoder->mutex, NULL);
     pthread_cond_init(&encoder->condition, NULL);
     encoder->fps = fps;
-    const void *keys[] = {kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder};
-    const void *values[] = {kCFBooleanTrue};
-    CFDictionaryRef specification = CFDictionaryCreate(
-        NULL, keys, values, 1, &kCFTypeDictionaryKeyCallBacks,
-        &kCFTypeDictionaryValueCallBacks);
+    CFDictionaryRef specification = ascry_encoder_specification();
     if (!specification) {
         goto fail;
     }

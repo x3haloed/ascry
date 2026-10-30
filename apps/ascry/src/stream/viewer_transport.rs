@@ -38,7 +38,12 @@ impl ViewerTransport {
             loop {
                 let result = receiver.receive();
                 let failed = result.is_err();
-                if deliver.send(result).is_err() || failed {
+                let delivered = deliver.send(result).is_ok();
+                #[cfg(target_os = "macos")]
+                if delivered {
+                    super::macos_input::wake();
+                }
+                if !delivered || failed {
                     break;
                 }
             }

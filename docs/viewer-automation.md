@@ -180,3 +180,20 @@ display for the clipboard library as well. The resident unit was corrected and
 restarted; Unicode paste into a new Mousepad document then succeeded. The
 sample text was undone and its test document closed. Existing restored editor
 documents were preserved.
+
+## macOS visibility trial
+
+The driver accepts `{"id":1,"action":"minimize","minimized":true}` (and
+`false` to restore). It invokes the actual AppKit window transition. The
+`window_state` event is emitted only after native state matches the request;
+subsequent commands wait for that transition. This handles asynchronous Dock
+animation rather than treating the method return as completed minimization.
+This window automation is macOS-only.
+
+`tools/macos_visibility_trial.py PROFILE NEW_OUTPUT_DIRECTORY` keeps the real
+window minimized for 25 seconds, beyond the normal 15-second socket timeout.
+It allows three seconds for already-requested frames to drain, rejects later
+frame delivery, restores the window, and captures again. Run the native fixture
+with `60 --cover-desktop` on the host for the stronger moving-content case.
+The fixture supports fixed 0/24/30/60 FPS and a desktop-covering window; its state
+JSON reports marker coordinates and screen size for resolution-aware probes.

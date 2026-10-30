@@ -484,3 +484,13 @@ logged-in physical-console session; after a reboot, that graphical session
 must exist (for example through the machine owner's normal login or
 deliberately configured auto-login). Pre-login and monitor-free desktops
 remain publication-readiness work.
+
+### Automatic performance tuning scope
+
+The current energy/cadence campaign targets macOS. Its hardware decoding,
+ScreenCaptureKit freshness/waiting, and native visibility work are documented in
+[automatic performance tuning](docs/automatic-performance.md) and
+[stream scheduling](docs/stream-scheduling.md), including measured results and
+validation limits. Linux and Windows retain their existing supported paths;
+their energy behavior, native visibility handling and presentation have not been
+tuned by this campaign. Protocol 6 requires updating host and viewer together.

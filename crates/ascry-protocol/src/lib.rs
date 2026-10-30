@@ -3,8 +3,10 @@
 use std::io::{self, Read, Write};
 
 const MAGIC: [u8; 4] = *b"ASCR";
-const VERSION: u16 = 5;
-const HEADER_LENGTH: usize = 32;
+// Peers upgrade together. Wire changes increment this version and replace the
+// previous format; do not add legacy-version readers or compatibility negotiation.
+const VERSION: u16 = 6;
+const HEADER_LENGTH: usize = 36;
 const REQUEST_LENGTH: usize = 8;
 const FRAME_REQUEST_LENGTH: usize = 12;
 const INPUT_LENGTH: usize = 16;
@@ -25,6 +27,7 @@ pub enum MessageType {
     MediaOffer,
     MediaSelection,
     ClipboardText,
+    VideoControl,
 }
 
 /// Identifies a complete application message without consuming it.
@@ -47,6 +50,7 @@ pub fn message_type(message: &[u8]) -> io::Result<MessageType> {
         5 => Ok(MessageType::MediaOffer),
         6 => Ok(MessageType::MediaSelection),
         7 => Ok(MessageType::ClipboardText),
+        8 => Ok(MessageType::VideoControl),
         _ => Err(invalid_data("unsupported Ascry message type")),
     }
 }
@@ -210,6 +214,27 @@ fn validate_prefix(bytes: &[u8], expected_type: u8) -> io::Result<()> {
         return Err(invalid_data("invalid Ascry media negotiation message"));
     }
     Ok(())
+}
+
+/// Writes viewer visibility; repeat periodically as liveness while suspended.
+/// # Errors
+/// Returns an I/O error when the writer fails.
+pub fn write_video_control(visible: bool, mut writer: impl Write) -> io::Result<()> {
+    let mut bytes = [0_u8; REQUEST_LENGTH];
+    write_prefix(&mut bytes, 8);
+    bytes[7] = u8::from(visible);
+    writer.write_all(&bytes)
+}
+
+/// Reads one exact visibility/liveness message.
+/// # Errors
+/// Returns an error for a malformed prefix, state, or length.
+pub fn read_video_control(message: &[u8]) -> io::Result<bool> {
+    validate_prefix(message, 8)?;
+    if message.len() != REQUEST_LENGTH || message[7] > 1 {
+        return Err(invalid_data("invalid viewer visibility control"));
+    }
+    Ok(message[7] == 1)
 }
 
 /// Writes an authenticated request to end the application session cleanly.
@@ -482,6 +507,8 @@ pub struct FrameHeader {
     pub sequence: u64,
     pub width: u16,
     pub height: u16,
+    /// Deliberate capture-change waiting, excluded from delivery-overload decisions.
+    pub source_wait_micros: u32,
     pub capture_micros: u32,
     pub encode_micros: u32,
     pub payload_length: u32,
@@ -506,6 +533,7 @@ impl FrameHeader {
         bytes[20..24].copy_from_slice(&self.capture_micros.to_be_bytes());
         bytes[24..28].copy_from_slice(&self.encode_micros.to_be_bytes());
         bytes[28..32].copy_from_slice(&self.payload_length.to_be_bytes());
+        bytes[32..36].copy_from_slice(&self.source_wait_micros.to_be_bytes());
         writer.write_all(&bytes)
     }
 
@@ -543,6 +571,7 @@ impl FrameHeader {
             ]),
             width: u16::from_be_bytes([bytes[16], bytes[17]]),
             height: u16::from_be_bytes([bytes[18], bytes[19]]),
+            source_wait_micros: u32::from_be_bytes([bytes[32], bytes[33], bytes[34], bytes[35]]),
             capture_micros: u32::from_be_bytes([bytes[20], bytes[21], bytes[22], bytes[23]]),
             encode_micros: u32::from_be_bytes([bytes[24], bytes[25], bytes[26], bytes[27]]),
             payload_length,
@@ -565,6 +594,29 @@ mod tests {
         read_media_selection, write_clipboard_text, write_disconnect, write_frame_request,
         write_input_event, write_media_offer, write_media_selection,
     };
+
+    #[test]
+    fn visibility_liveness_is_exact_and_rejects_unknown_state() {
+        for visible in [false, true] {
+            let mut wire = Vec::new();
+            super::write_video_control(visible, &mut wire).unwrap();
+            assert_eq!(message_type(&wire).unwrap(), MessageType::VideoControl);
+            assert_eq!(super::read_video_control(&wire).unwrap(), visible);
+            let mut invalid = wire.clone();
+            invalid[7] = 2;
+            assert!(super::read_video_control(&invalid).is_err());
+            wire.push(0);
+            assert!(super::read_video_control(&wire).is_err());
+        }
+    }
+    #[test]
+    fn previous_wire_version_is_rejected() {
+        let mut wire = Vec::new();
+        super::write_video_control(true, &mut wire).unwrap();
+        wire[4..6].copy_from_slice(&5_u16.to_be_bytes());
+        assert!(message_type(&wire).is_err());
+        assert!(super::read_video_control(&wire).is_err());
+    }
 
     #[test]
     fn frame_request_round_trips() {
@@ -747,6 +799,7 @@ mod tests {
             sequence: 42,
             width: 1920,
             height: 1080,
+            source_wait_micros: 400_000,
             capture_micros: 12_345,
             encode_micros: 6_789,
             payload_length: 456_789,
@@ -763,6 +816,7 @@ mod tests {
             sequence: 1,
             width: 1,
             height: 1,
+            source_wait_micros: 0,
             capture_micros: 0,
             encode_micros: 0,
             payload_length: MAX_PAYLOAD_LENGTH + 1,
@@ -779,6 +833,7 @@ mod tests {
             sequence: 2,
             width: 1024,
             height: 768,
+            source_wait_micros: 0,
             capture_micros: 17_000,
             encode_micros: 0,
             payload_length: 0,

@@ -27,13 +27,19 @@ unsafe extern "C" {
         pixel: *mut *mut c_void,
         width: *mut u32,
         height: *mut u32,
+        generation: *mut u64,
     ) -> i32;
+    fn ascry_sck_set_active(handle: *mut c_void, active: i32) -> i32;
+    fn ascry_sck_wait_change(handle: *mut c_void, generation: u64, timeout_ms: u32) -> i32;
     fn ascry_sck_release_pixel(pixel: *mut c_void);
     fn ascry_sck_close(handle: *mut c_void);
 }
 
 /// One retained BGRA Core Video buffer. Its native pointer stays valid until drop.
 pub struct MacOsPixelFrame {
+    /// macOS `ScreenCaptureKit` complete-image generation, captured atomically with the buffer.
+    /// Repeated reads of the same generation require no new encoding.
+    pub generation: u64,
     pub width: u16,
     pub height: u16,
     pixel: NonNull<c_void>,
@@ -95,8 +101,26 @@ fn open_handle() -> Result<Option<NonNull<c_void>>, Box<dyn Error>> {
 }
 
 impl MacOsPixelCaptureSource for ScreenCaptureKitCapture {
+    fn set_active(&mut self, active: bool) -> Result<(), Box<dyn Error>> {
+        if unsafe { ascry_sck_set_active(self.handle.as_ptr(), i32::from(active)) } == 0 {
+            return Err("ScreenCaptureKit could not update visibility cadence".into());
+        }
+        Ok(())
+    }
+    fn wait_for_change(
+        &mut self,
+        generation: u64,
+        timeout: std::time::Duration,
+    ) -> Result<(), Box<dyn Error>> {
+        let timeout_ms = u32::try_from(timeout.as_millis()).unwrap_or(u32::MAX);
+        if unsafe { ascry_sck_wait_change(self.handle.as_ptr(), generation, timeout_ms) } == 0 {
+            return Err("ScreenCaptureKit stopped while awaiting a change".into());
+        }
+        Ok(())
+    }
     fn capture_pixel(&mut self) -> Result<MacOsPixelFrame, Box<dyn Error>> {
         let mut pixel = std::ptr::null_mut();
+        let mut generation = 0_u64;
         let mut width = 0_u32;
         let mut height = 0_u32;
         let status = unsafe {
@@ -105,6 +129,7 @@ impl MacOsPixelCaptureSource for ScreenCaptureKitCapture {
                 &raw mut pixel,
                 &raw mut width,
                 &raw mut height,
+                &raw mut generation,
             )
         };
         if status == 0 {
@@ -112,6 +137,7 @@ impl MacOsPixelCaptureSource for ScreenCaptureKitCapture {
         }
         let pixel = NonNull::new(pixel).ok_or("ScreenCaptureKit returned no pixel buffer")?;
         Ok(MacOsPixelFrame {
+            generation,
             width: u16::try_from(width)?,
             height: u16::try_from(height)?,
             pixel,

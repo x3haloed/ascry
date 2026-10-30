@@ -6,7 +6,7 @@ use std::fs::{self, OpenOptions};
 use std::io::{self, BufRead, Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use ascry_protocol::{FrameHeader, InputEvent, PointerButton, write_clipboard_text};
 use serde::Deserialize;
@@ -14,11 +14,23 @@ use serde_json::json;
 
 use super::{MessageSender, normalize_pointer, send_input};
 
+/// Viewer processing timings; submission excludes physical display scanout.
+#[derive(Clone, Copy)]
+pub struct FrameTiming {
+    pub decode: Duration,
+    pub submit: Duration,
+    pub request_age: Duration,
+}
+
 const MAX_COMMAND_BYTES: u64 = 4096;
 
 #[derive(Debug, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 enum Command {
+    Minimize {
+        id: u64,
+        minimized: bool,
+    },
     Move {
         id: u64,
         x: u16,
@@ -46,21 +58,33 @@ enum Command {
     Capture {
         id: u64,
     },
-    WatchPixel {
-        id: u64,
-        x: u16,
-        y: u16,
-        r: u8,
-        g: u8,
-        b: u8,
-        tolerance: u8,
-    },
+    WatchPixel(PixelWatchCommand),
     Release {
         id: u64,
     },
     Close {
         id: u64,
     },
+}
+
+#[derive(Debug, Deserialize, Clone, Copy)]
+#[serde(deny_unknown_fields)]
+struct PixelWatchCommand {
+    id: u64,
+    x: u16,
+    y: u16,
+    r: u8,
+    g: u8,
+    b: u8,
+    tolerance: u8,
+    click: Option<Click>,
+}
+
+#[derive(Debug, Deserialize, Clone, Copy)]
+#[serde(deny_unknown_fields)]
+struct Click {
+    x: u16,
+    y: u16,
 }
 
 #[derive(Debug, Deserialize)]
@@ -74,15 +98,16 @@ enum Button {
 impl Command {
     const fn id(&self) -> u64 {
         match *self {
-            Self::Move { id, .. }
+            Self::Minimize { id, .. }
+            | Self::Move { id, .. }
             | Self::Button { id, .. }
             | Self::Key { id, .. }
             | Self::Scroll { id, .. }
             | Self::Paste { id, .. }
             | Self::Capture { id }
-            | Self::WatchPixel { id, .. }
             | Self::Release { id }
             | Self::Close { id } => id,
+            Self::WatchPixel(ref watch) => watch.id,
         }
     }
 }
@@ -92,9 +117,11 @@ pub(super) struct Driver {
     directory: PathBuf,
     pending_capture: Option<(u64, u64)>,
     pending_pixel: Option<PixelWatch>,
+    pending_window: Option<(u64, bool, Instant)>,
     last_id: Option<u64>,
     started: Instant,
     ready: bool,
+    last_sequence: u64,
 }
 
 impl Driver {
@@ -128,6 +155,8 @@ impl Driver {
                         if sender.send(parsed).is_err() {
                             break;
                         }
+                        #[cfg(target_os = "macos")]
+                        super::macos_input::wake();
                     }
                     Err(e) => {
                         let _ = sender.send(Err(e.to_string()));
@@ -135,16 +164,115 @@ impl Driver {
                     }
                 }
             }
+            drop(sender);
+            #[cfg(target_os = "macos")]
+            super::macos_input::wake();
         });
         Ok(Self {
             commands,
             directory: directory.to_owned(),
             pending_capture: None,
             pending_pixel: None,
+            pending_window: None,
             last_id: None,
             started: Instant::now(),
             ready: false,
+            last_sequence: 0,
         })
+    }
+
+    fn begin_window_transition(
+        &mut self,
+        window: Option<&minifb::Window>,
+        id: u64,
+        minimized: bool,
+    ) -> Result<(), Box<dyn Error>> {
+        #[cfg(target_os = "macos")]
+        {
+            super::macos_input::set_minimized(window.ok_or("no viewer window")?, minimized)?;
+            self.pending_window = Some((id, minimized, Instant::now()));
+            Ok(())
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = (window, minimized);
+            Err("native window automation is currently macOS-only".into())
+        }
+    }
+
+    fn poll_window_transition(
+        &mut self,
+        window: Option<&minifb::Window>,
+    ) -> Result<bool, Box<dyn Error>> {
+        if let Some((id, wanted, started)) = self.pending_window {
+            #[cfg(target_os = "macos")]
+            {
+                let actual = super::macos_input::is_minimized(window.ok_or("no viewer window")?);
+                if actual == wanted {
+                    self.emit(json!({"event":"window_state", "id":id, "minimized":actual}))?;
+                    self.pending_window = None;
+                } else if started.elapsed() > Duration::from_secs(3) {
+                    return Err(
+                        "native viewer did not complete the requested window transition".into(),
+                    );
+                } else {
+                    return Ok(false);
+                }
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                let _ = (id, wanted, started);
+                return Err("native window automation is macOS-only".into());
+            }
+        }
+        Ok(true)
+    }
+
+    fn start_pixel_watch(
+        &mut self,
+        sender: &mut impl MessageSender,
+        size: (u16, u16),
+        watch: PixelWatchCommand,
+        requested: u64,
+    ) -> Result<(), Box<dyn Error>> {
+        let (width, height) = size;
+        let PixelWatchCommand {
+            id,
+            x,
+            y,
+            r,
+            g,
+            b,
+            tolerance,
+            click,
+        } = watch;
+        if x >= width || y >= height {
+            return Err("watched pixel is outside the received desktop".into());
+        }
+        let triggered = click.is_some();
+        let started = Instant::now();
+        if let Some(click) = click {
+            trigger_click(sender, width, height, click)?;
+        }
+        self.pending_pixel = Some(PixelWatch {
+            id,
+            x,
+            y,
+            rgb: [r, g, b],
+            tolerance,
+            minimum_sequence: if triggered {
+                self.last_sequence + 1
+            } else {
+                requested + 1
+            },
+            started,
+            timing_kind: if triggered {
+                "input_trigger"
+            } else {
+                "request_barrier"
+            },
+        });
+        Ok(())
     }
 
     pub fn poll(
@@ -152,7 +280,11 @@ impl Driver {
         sender: &mut impl MessageSender,
         size: Option<(u16, u16)>,
         requested: u64,
+        window: Option<&minifb::Window>,
     ) -> Result<bool, Box<dyn Error>> {
+        if !self.poll_window_transition(window)? {
+            return Ok(true);
+        }
         // One pending capture is a barrier: subsequent commands cannot alter its frame.
         if self.pending_capture.is_some() || self.pending_pixel.is_some() {
             return Ok(true);
@@ -174,6 +306,10 @@ impl Driver {
             }
             let (width, height) = size.ok_or("driver input requires the ready event")?;
             let event = match command {
+                Command::Minimize { minimized, .. } => {
+                    self.begin_window_transition(window, id, minimized)?;
+                    return Ok(true);
+                }
                 Command::Move { x, y, .. } => Some(pointer_event(x, y, width, height)?),
                 Command::Button {
                     button, pressed, ..
@@ -207,27 +343,8 @@ impl Driver {
                     self.pending_capture = Some((id, requested + 1));
                     return Ok(true);
                 }
-                Command::WatchPixel {
-                    x,
-                    y,
-                    r,
-                    g,
-                    b,
-                    tolerance,
-                    ..
-                } => {
-                    if x >= width || y >= height {
-                        return Err("watched pixel is outside the received desktop".into());
-                    }
-                    self.pending_pixel = Some(PixelWatch {
-                        id,
-                        x,
-                        y,
-                        rgb: [r, g, b],
-                        tolerance,
-                        minimum_sequence: requested + 1,
-                        started: Instant::now(),
-                    });
+                Command::WatchPixel(watch) => {
+                    self.start_pixel_watch(sender, (width, height), watch, requested)?;
                     return Ok(true);
                 }
                 Command::Close { .. } => unreachable!("handled above"),
@@ -245,14 +362,18 @@ impl Driver {
         sequence: u64,
         header: &FrameHeader,
         pixels: &[u32],
+        timing: FrameTiming,
     ) -> Result<(), Box<dyn Error>> {
+        self.last_sequence = sequence;
         if !self.ready {
             self.ready = true;
             self.emit(json!({"event":"ready", "width":header.width, "height":header.height}))?;
         }
         self.emit(
             json!({"event":"frame", "sequence":sequence, "capture_us":header.capture_micros,
-            "encode_us":header.encode_micros, "payload_bytes":header.payload_length}),
+            "source_wait_us":header.source_wait_micros, "encode_us":header.encode_micros, "payload_bytes":header.payload_length,
+            "decode_us": timing.decode.as_micros(), "submit_us": timing.submit.as_micros(),
+            "request_age_us": timing.request_age.as_micros()}),
         )?;
         if let Some((id, minimum_sequence)) = self.pending_capture {
             if sequence >= minimum_sequence {
@@ -283,7 +404,8 @@ impl Driver {
                 {
                     self.emit(json!({"event":"pixel_observed", "id":watch.id,
                         "sequence":sequence, "x":watch.x, "y":watch.y,
-                        "actual":actual, "watch_elapsed_us":watch.started.elapsed().as_micros()}))?;
+                        "actual":actual, "watch_elapsed_us":watch.started.elapsed().as_micros(),
+                        "timing_kind":watch.timing_kind}))?;
                     self.pending_pixel = None;
                 } else if watch.started.elapsed().as_secs() >= 5 {
                     return Err(
@@ -311,6 +433,27 @@ struct PixelWatch {
     tolerance: u8,
     minimum_sequence: u64,
     started: Instant,
+    timing_kind: &'static str,
+}
+
+fn trigger_click(
+    sender: &mut impl MessageSender,
+    width: u16,
+    height: u16,
+    click: Click,
+) -> Result<(), Box<dyn Error>> {
+    let pointer = pointer_event(click.x, click.y, width, height)?;
+    send_input(sender, pointer)?;
+    for pressed in [true, false] {
+        send_input(
+            sender,
+            InputEvent::PointerButton {
+                button: PointerButton::Left,
+                pressed,
+            },
+        )?;
+    }
+    Ok(())
 }
 
 fn pointer_event(x: u16, y: u16, width: u16, height: u16) -> Result<InputEvent, Box<dyn Error>> {
@@ -358,6 +501,30 @@ mod tests {
         ] {
             assert!(serde_json::from_str::<Command>(command).is_err());
         }
+    }
+
+    #[test]
+    fn pixel_watch_accepts_atomic_click_and_rejects_unknown_trigger_fields() {
+        let plain =
+            r#"{"action":"watch_pixel","id":1,"x":2,"y":3,"r":255,"g":0,"b":0,"tolerance":10}"#;
+        let Command::WatchPixel(watch) = serde_json::from_str(plain).unwrap() else {
+            panic!("expected pixel watch")
+        };
+        assert!(watch.click.is_none());
+        let triggered = plain.replace(
+            "\"tolerance\":10",
+            "\"tolerance\":10,\"click\":{\"x\":2,\"y\":3}",
+        );
+        let Command::WatchPixel(watch) = serde_json::from_str(&triggered).unwrap() else {
+            panic!("expected pixel watch")
+        };
+        assert_eq!(watch.click.unwrap().x, 2);
+        assert!(
+            serde_json::from_str::<Command>(
+                &triggered.replace("\"x\":2,\"y\":3}", "\"x\":2,\"y\":3,\"typo\":1}")
+            )
+            .is_err()
+        );
     }
 
     #[test]

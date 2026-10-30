@@ -12,9 +12,11 @@
 API_AVAILABLE(macos(12.3))
 @interface AscryScreenStream : NSObject <SCStreamOutput, SCStreamDelegate>
 @property(nonatomic, strong) SCStream *stream;
+@property(nonatomic, strong) SCStreamConfiguration *configuration;
 @property(nonatomic, strong) NSCondition *condition;
 @property(nonatomic, assign) CVPixelBufferRef latest;
 @property(nonatomic, assign) BOOL stopped;
+@property(nonatomic, assign) uint64_t generation;
 @end
 
 @implementation AscryScreenStream
@@ -39,6 +41,16 @@ API_AVAILABLE(macos(12.3))
     if (type != SCStreamOutputTypeScreen) {
         return;
     }
+    // macOS-specific freshness: idle callbacks are not new screen images.
+    CFArrayRef attachments = CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, false);
+    if (!attachments || CFArrayGetCount(attachments) == 0) {
+        return;
+    }
+    NSDictionary *info = (__bridge NSDictionary *)CFArrayGetValueAtIndex(attachments, 0);
+    NSNumber *status = info[SCStreamFrameInfoStatus];
+    if (!status || status.integerValue != SCFrameStatusComplete) {
+        return;
+    }
     CVPixelBufferRef pixel = CMSampleBufferGetImageBuffer(sampleBuffer);
     if (!pixel) {
         return;
@@ -47,6 +59,7 @@ API_AVAILABLE(macos(12.3))
     [self.condition lock];
     CVPixelBufferRef previous = self.latest;
     self.latest = pixel;
+    self.generation += 1;
     [self.condition signal];
     [self.condition unlock];
     if (previous) {
@@ -135,6 +148,7 @@ void *ascry_sck_open(uint32_t display_id, char *error_text, size_t error_length)
         config.colorSpaceName = kCGColorSpaceSRGB;
 
         AscryScreenStream *capture = [AscryScreenStream new];
+        capture.configuration = config;
         capture.stream = [[SCStream alloc] initWithFilter:filter
                                            configuration:config
                                                 delegate:capture];
@@ -246,8 +260,8 @@ int ascry_sck_copy(void *handle, uint8_t *rgb, size_t capacity,
 // Transfers one retained native pixel buffer to the caller. It remains valid
 // after the stream advances and must be released with ascry_sck_release_pixel.
 int ascry_sck_retain_pixel(void *handle, void **out_pixel,
-                           uint32_t *out_width, uint32_t *out_height) {
-    if (!handle || !out_pixel || !out_width || !out_height) {
+                           uint32_t *out_width, uint32_t *out_height, uint64_t *out_generation) {
+    if (!handle || !out_pixel || !out_width || !out_height || !out_generation) {
         return 0;
     }
     if (@available(macOS 12.3, *)) {
@@ -265,6 +279,7 @@ int ascry_sck_retain_pixel(void *handle, void **out_pixel,
         }
         CVPixelBufferRef pixel = capture.latest;
         CVPixelBufferRetain(pixel);
+        uint64_t generation = capture.generation;
         [capture.condition unlock];
         size_t width = CVPixelBufferGetWidth(pixel);
         size_t height = CVPixelBufferGetHeight(pixel);
@@ -273,10 +288,46 @@ int ascry_sck_retain_pixel(void *handle, void **out_pixel,
             CVPixelBufferRelease(pixel);
             return 0;
         }
+        *out_generation = generation;
         *out_pixel = pixel;
         *out_width = (uint32_t)width;
         *out_height = (uint32_t)height;
         return 1;
+    }
+    return 0;
+}
+
+// The video worker owns configuration updates; input delivery never waits here.
+int ascry_sck_set_active(void *handle, int active) {
+    if (!handle) return 0;
+    if (@available(macOS 12.3, *)) {
+        AscryScreenStream *capture = (__bridge AscryScreenStream *)handle;
+        capture.configuration.minimumFrameInterval = CMTimeMake(1, active ? 60 : 1);
+        dispatch_semaphore_t updated = dispatch_semaphore_create(0);
+        __block NSError *failure = nil;
+        [capture.stream updateConfiguration:capture.configuration completionHandler:^(NSError *error) {
+            failure = error;
+            dispatch_semaphore_signal(updated);
+        }];
+        if (dispatch_semaphore_wait(updated, dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC))) return 0;
+        return failure == nil;
+    }
+    return 0;
+}
+
+// Waiting releases the capture lock. Native input is serviced by a separate worker.
+int ascry_sck_wait_change(void *handle, uint64_t generation, uint32_t timeout_ms) {
+    if (!handle) return 0;
+    if (@available(macOS 12.3, *)) {
+        AscryScreenStream *capture = (__bridge AscryScreenStream *)handle;
+        NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:(double)timeout_ms / 1000.0];
+        [capture.condition lock];
+        while (!capture.stopped && capture.generation == generation) {
+            if (![capture.condition waitUntilDate:deadline]) break;
+        }
+        int running = !capture.stopped;
+        [capture.condition unlock];
+        return running;
     }
     return 0;
 }

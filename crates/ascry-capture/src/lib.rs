@@ -47,6 +47,18 @@ pub trait MacOsPixelCaptureSource {
     ///
     /// Returns an error if the stream stops or no frame arrives.
     fn capture_pixel(&mut self) -> Result<MacOsPixelFrame, Box<dyn Error>>;
+    /// Waits for a newer surface or a bounded heartbeat deadline.
+    /// # Errors
+    /// Returns an error if capture stops while waiting.
+    fn wait_for_change(
+        &mut self,
+        generation: u64,
+        timeout: std::time::Duration,
+    ) -> Result<(), Box<dyn Error>>;
+    /// Tunes the macOS stream capture ceiling for visible or suspended viewing.
+    /// # Errors
+    /// Returns an error when the native stream configuration update fails.
+    fn set_active(&mut self, active: bool) -> Result<(), Box<dyn Error>>;
 }
 
 /// Opens a native macOS display stream for hardware encoding.

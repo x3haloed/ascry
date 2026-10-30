@@ -7,7 +7,7 @@ use std::net::TcpStream;
 use std::sync::mpsc::{self, TrySendError};
 use std::sync::{
     Arc,
-    atomic::{AtomicUsize, Ordering},
+    atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 use std::thread;
 use std::time::{Duration, Instant};
@@ -54,6 +54,10 @@ const STATUS_SURFACE_WIDTH: usize = 960;
 const STATUS_SURFACE_HEIGHT: usize = 540;
 #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
 const MATCH_HOST_ASPECT_MENU_ID: usize = 1;
+// The native renderer can retain its last buffer between event-loop turns.
+// A permanent one-pixel status surface avoids borrowing a temporary allocation.
+#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
+static VIEWER_STATUS_PIXEL: [u32; 1] = [0x10_10_18];
 const DEFAULT_VIDEO_BITRATE_BPS: u32 = 20_000_000;
 const DEFAULT_VIDEO_BITRATE_KBPS: u32 = DEFAULT_VIDEO_BITRATE_BPS / 1_000;
 
@@ -80,6 +84,7 @@ struct HostFrame {
     update: ascry_media::EncodedUpdate,
     capture_elapsed: Duration,
     encode_elapsed: Duration,
+    source_wait: Duration,
 }
 
 const fn frame_request_depth(mode: MediaMode) -> usize {
@@ -95,9 +100,66 @@ fn host_target_bitrate_bps(requested_kbps: u32) -> u32 {
         .min(DEFAULT_VIDEO_BITRATE_BPS)
 }
 
+struct VideoState {
+    requests_in_flight: AtomicUsize,
+    visible: AtomicBool,
+    control_pending: AtomicBool,
+}
+impl Default for VideoState {
+    fn default() -> Self {
+        Self {
+            requests_in_flight: AtomicUsize::new(0),
+            visible: AtomicBool::new(true),
+            control_pending: AtomicBool::new(false),
+        }
+    }
+}
+
+impl VideoState {
+    fn notify_control(
+        &self,
+        visible: bool,
+        sender: &mpsc::SyncSender<VideoJob>,
+    ) -> Result<(), String> {
+        self.visible.store(visible, Ordering::Release);
+        if self.control_pending.swap(true, Ordering::AcqRel) {
+            return Ok(());
+        }
+        match sender.try_send(VideoJob::Control) {
+            Ok(()) => Ok(()),
+            Err(TrySendError::Full(_)) => {
+                self.control_pending.store(false, Ordering::Release);
+                Ok(())
+            }
+            Err(TrySendError::Disconnected(_)) => Err("video worker stopped".into()),
+        }
+    }
+}
+
+enum VideoJob {
+    Frame {
+        request: FrameRequest,
+        received_at: Instant,
+    },
+    Control,
+}
+
+fn source_wait_since(
+    received_at: Instant,
+    waits: &std::collections::VecDeque<(Instant, Instant)>,
+) -> Duration {
+    waits
+        .iter()
+        .map(|(start, end)| end.saturating_duration_since((*start).max(received_at)))
+        .sum()
+}
+
 trait HostVideoSource {
     fn capture_encode(&mut self, target_bitrate_bps: u32) -> Result<HostFrame, Box<dyn Error>>;
     fn backend_name(&self) -> &'static str;
+    fn set_visible(&mut self, _visible: bool) -> Result<(), Box<dyn Error>> {
+        Ok(())
+    }
 }
 
 struct CpuVideoSource {
@@ -131,6 +193,7 @@ impl HostVideoSource for CpuVideoSource {
             update,
             capture_elapsed: captured.duration_since(started),
             encode_elapsed: encoding_finished.duration_since(captured),
+            source_wait: Duration::ZERO,
         })
     }
 
@@ -151,23 +214,45 @@ struct WindowsHardwareVideoSource {
 struct MacOsHardwareVideoSource {
     capture: Box<dyn ascry_capture::MacOsPixelCaptureSource>,
     encoder: crate::macos_h264::HardwareH264Encoder,
+    policy: crate::macos_capture_policy::CapturePolicy,
+    started: Instant,
 }
 
 #[cfg(target_os = "macos")]
 impl HostVideoSource for MacOsHardwareVideoSource {
+    fn set_visible(&mut self, visible: bool) -> Result<(), Box<dyn Error>> {
+        self.capture.set_active(visible)
+    }
     fn capture_encode(&mut self, target_bitrate_bps: u32) -> Result<HostFrame, Box<dyn Error>> {
         let started = Instant::now();
+        if let Some((generation, budget)) = self.policy.wait_budget(self.started.elapsed()) {
+            self.capture.wait_for_change(generation, budget)?;
+        }
+        let source_wait = started.elapsed();
+        let capture_started = Instant::now();
         let frame = self.capture.capture_pixel()?;
         let captured = Instant::now();
         self.encoder.set_bitrate(target_bitrate_bps)?;
-        let update = self.encoder.encode(&frame)?;
+        // macOS-only: encode fresh content immediately; refine only after settling.
+        let update = if self
+            .policy
+            .should_encode(frame.generation, self.started.elapsed())
+        {
+            self.encoder.encode(&frame)?
+        } else {
+            ascry_media::EncodedUpdate {
+                codec: ascry_protocol::Codec::H264,
+                payload: Vec::new(),
+            }
+        };
         let encoding_finished = Instant::now();
         Ok(HostFrame {
             width: frame.width,
             height: frame.height,
             update,
-            capture_elapsed: captured.duration_since(started),
+            capture_elapsed: captured.duration_since(capture_started),
             encode_elapsed: encoding_finished.duration_since(captured),
+            source_wait,
         })
     }
 
@@ -235,6 +320,7 @@ impl HostVideoSource for WindowsHardwareVideoSource {
             update,
             capture_elapsed: captured.duration_since(started),
             encode_elapsed: encoding_finished.duration_since(captured),
+            source_wait: Duration::ZERO,
         })
     }
 
@@ -267,7 +353,12 @@ fn open_host_video_source(
                 })();
                 match startup {
                     Ok(encoder) => {
-                        return Ok(Box::new(MacOsHardwareVideoSource { capture, encoder }));
+                        return Ok(Box::new(MacOsHardwareVideoSource {
+                            capture,
+                            encoder,
+                            policy: crate::macos_capture_policy::CapturePolicy::default(),
+                            started: Instant::now(),
+                        }));
                     }
                     Err(error) => {
                         eprintln!("macOS native H.264 startup failed: {error}; using software");
@@ -399,10 +490,11 @@ fn serve_client(
     let media_selection = negotiate_host_media(&mut channel, media, log_file)?;
     let mut input = ascry_input::open_physical_console(display)?;
     let (sender, mut receiver) = channel.split()?;
-    let (frame_requests, queued_requests) = mpsc::sync_channel(2);
+    let (frame_requests, queued_requests) = mpsc::sync_channel(4);
     let (video_ready, ready_result) = mpsc::channel();
-    let requests_in_flight = Arc::new(AtomicUsize::new(0));
-    let worker_requests_in_flight = Arc::clone(&requests_in_flight);
+    let video_state = Arc::new(VideoState::default());
+    let requests_in_flight = &video_state.requests_in_flight;
+    let worker_state = Arc::clone(&video_state);
     let display = display.map(str::to_owned);
     let video_worker = thread::spawn(move || {
         run_video_worker(
@@ -412,7 +504,7 @@ fn serve_client(
             media,
             media_selection,
             display.as_deref(),
-            &worker_requests_in_flight,
+            &worker_state,
         )
     });
     let backend = ready_result
@@ -459,7 +551,10 @@ fn serve_client(
                         break Err("viewer exceeded the negotiated frame-request window".into());
                     }
                     requests_in_flight.fetch_add(1, Ordering::Release);
-                    match frame_requests.try_send(request) {
+                    match frame_requests.try_send(VideoJob::Frame {
+                        request,
+                        received_at: Instant::now(),
+                    }) {
                         Ok(()) => {}
                         Err(TrySendError::Full(_)) => {
                             requests_in_flight.fetch_sub(1, Ordering::Release);
@@ -470,6 +565,10 @@ fn serve_client(
                             break Err("video worker stopped accepting frame requests".into());
                         }
                     }
+                }
+                MessageType::VideoControl => {
+                    let visible = ascry_protocol::read_video_control(&request)?;
+                    video_state.notify_control(visible, &frame_requests)?;
                 }
                 MessageType::Frame => {
                     break Err("viewer sent a frame response to the host".into());
@@ -527,12 +626,12 @@ fn authorize_viewer(
 
 fn run_video_worker(
     mut sender: SecureSender<TcpStream>,
-    frame_requests: &mpsc::Receiver<FrameRequest>,
+    frame_requests: &mpsc::Receiver<VideoJob>,
     ready: &mpsc::Sender<Result<&'static str, String>>,
     media: HostMedia,
     selection: MediaSelection,
     display: Option<&str>,
-    requests_in_flight: &AtomicUsize,
+    state: &VideoState,
 ) -> Result<(), String> {
     #[cfg(target_os = "windows")]
     let _display_lease = windows_display::Lease::acquire()?;
@@ -546,13 +645,7 @@ fn run_video_worker(
         }
     };
     let _ = ready.send(Ok(video.backend_name()));
-    let result = produce_frames(
-        &mut sender,
-        frame_requests,
-        media,
-        video.as_mut(),
-        requests_in_flight,
-    );
+    let result = produce_frames(&mut sender, frame_requests, media, video.as_mut(), state);
     if result.is_err() {
         sender.shutdown();
     }
@@ -561,15 +654,42 @@ fn run_video_worker(
 
 fn produce_frames(
     sender: &mut SecureSender<TcpStream>,
-    frame_requests: &mpsc::Receiver<FrameRequest>,
+    frame_requests: &mpsc::Receiver<VideoJob>,
     media: HostMedia,
     video: &mut dyn HostVideoSource,
-    requests_in_flight: &AtomicUsize,
+    state: &VideoState,
 ) -> Result<(), String> {
+    let requests_in_flight = &state.requests_in_flight;
+    let visible = &state.visible;
     let host_frame_interval = Duration::from_secs_f64(1.0 / f64::from(media.target_fps));
     let mut sequence = 0_u64;
     let mut previous_frame_started: Option<Instant> = None;
-    for frame_request in frame_requests {
+    let mut previous_visible = true;
+    let mut wait_intervals = std::collections::VecDeque::new();
+    for job in frame_requests {
+        if matches!(&job, VideoJob::Control) {
+            state.control_pending.store(false, Ordering::Release);
+        }
+        let now_visible = visible.load(Ordering::Acquire);
+        if now_visible != previous_visible {
+            video
+                .set_visible(now_visible)
+                .map_err(|error| error.to_string())?;
+            previous_visible = now_visible;
+        }
+        let (frame_request, received_at) = match job {
+            VideoJob::Frame {
+                request,
+                received_at,
+            } => (request, received_at),
+            VideoJob::Control => {
+                let mut ack = Vec::new();
+                ascry_protocol::write_video_control(now_visible, &mut ack)
+                    .map_err(|error| error.to_string())?;
+                sender.send(&ack).map_err(|error| error.to_string())?;
+                continue;
+            }
+        };
         let requested_interval = Duration::from_secs_f64(1.0 / f64::from(frame_request.target_fps));
         let frame_interval = host_frame_interval.max(requested_interval);
         if let Some(previous) = previous_frame_started {
@@ -583,6 +703,16 @@ fn produce_frames(
         let frame = video
             .capture_encode(target_bitrate_bps)
             .map_err(|error| error.to_string())?;
+        if !frame.source_wait.is_zero() {
+            wait_intervals.push_back((frame_started, frame_started + frame.source_wait));
+        }
+        while wait_intervals
+            .front()
+            .is_some_and(|(_, end)| *end <= received_at)
+        {
+            wait_intervals.pop_front();
+        }
+        let source_wait = source_wait_since(received_at, &wait_intervals);
         let frame_width = frame.width;
         let frame_height = frame.height;
         let update = frame.update;
@@ -590,13 +720,14 @@ fn produce_frames(
             sequence,
             width: frame_width,
             height: frame_height,
+            source_wait_micros: micros(source_wait),
             capture_micros: micros(frame.capture_elapsed),
             encode_micros: micros(frame.encode_elapsed),
             payload_length: u32::try_from(update.payload.len())
                 .map_err(|error| error.to_string())?,
             codec: update.codec,
         };
-        let mut response = Vec::with_capacity(32 + update.payload.len());
+        let mut response = Vec::with_capacity(36 + update.payload.len());
         header
             .write_to(&mut response)
             .map_err(|error| error.to_string())?;
@@ -1128,22 +1259,29 @@ pub fn capture_remote(
 
 /// Measures authenticated end-to-end delivery without opening a viewer window.
 ///
-/// # Errors
-///
-/// Returns an error for connection, authentication, protocol, codec, or I/O failure.
-#[allow(
-    clippy::too_many_lines,
-    reason = "benchmark keeps one measured frame pipeline visible end to end"
-)]
+#[derive(Clone, Copy)]
+pub struct BenchmarkSettings {
+    pub frame_count: u16,
+    pub target_bitrate_kbps: u32,
+    pub final_bitrate_kbps: Option<u32>,
+    pub adaptive: bool,
+    pub maximum_fps: u8,
+}
+
+#[allow(clippy::too_many_lines)]
 pub fn benchmark(
     address: &str,
     identity: &StaticIdentity,
     expected_host: &[u8; 32],
-    frame_count: u16,
-    target_bitrate_kbps: u32,
-    final_bitrate_kbps: Option<u32>,
-    adaptive: bool,
+    settings: BenchmarkSettings,
 ) -> Result<(), Box<dyn Error>> {
+    let BenchmarkSettings {
+        frame_count,
+        target_bitrate_kbps,
+        final_bitrate_kbps,
+        adaptive,
+        maximum_fps,
+    } = settings;
     if frame_count == 0 {
         return Err("stream benchmark frame count must be greater than zero".into());
     }
@@ -1151,7 +1289,9 @@ pub fn benchmark(
     stream.set_nodelay(true)?;
     let mut channel = SecureChannel::connect(stream, identity)?;
     channel.require_remote(expected_host)?;
-    let selection = negotiate_media(&mut channel, 60)?;
+    let selection = negotiate_media(&mut channel, maximum_fps)?;
+    println!("requested_maximum_fps: {maximum_fps}");
+    println!("negotiated_maximum_fps: {}", selection.maximum_fps);
     println!("target_bitrate_kbps={target_bitrate_kbps}");
     if let Some(final_bitrate_kbps) = final_bitrate_kbps {
         println!("final_bitrate_kbps={final_bitrate_kbps}");
@@ -1261,7 +1401,9 @@ pub fn benchmark(
             adaptation_warmup -= 1;
         } else if adaptive
             && delivery.observe(DeliverySample {
-                request_to_render: requested_at.elapsed(),
+                request_to_render: requested_at
+                    .elapsed()
+                    .saturating_sub(Duration::from_micros(u64::from(header.source_wait_micros))),
                 request_depth: u8::try_from(request_depth)?,
                 payload_bytes: header.payload_length,
                 changed,
@@ -1296,6 +1438,7 @@ pub fn benchmark(
     encode.sort_unstable();
     let elapsed = started.elapsed();
     let frames = f64::from(frame_count);
+    println!("elapsed_seconds: {:.6}", elapsed.as_secs_f64());
     println!("frames: {frame_count}");
     println!("delivered_fps: {:.2}", frames / elapsed.as_secs_f64());
     println!("changed_frames: {changed_frames}");
@@ -1416,6 +1559,15 @@ fn negotiate_media(
 }
 
 fn media_decoder(mode: MediaMode) -> Result<Box<dyn ascry_media::VideoDecoder>, Box<dyn Error>> {
+    #[cfg(target_os = "macos")]
+    if mode == MediaMode::H264 {
+        match std::env::var("ASCRY_MACOS_DECODE").as_deref() {
+            Ok("hardware") => return Ok(Box::new(crate::macos_decode::HardwareDecoder::default())),
+            Ok("software") => {}
+            _ => return Ok(Box::new(crate::macos_decode::AutomaticDecoder::default())),
+        }
+    }
+
     match mode {
         MediaMode::AdaptiveQoi => Ok(Box::new(QoiDecoder)),
         MediaMode::H264 => Ok(Box::new(H264Decoder::new()?)),
@@ -1492,6 +1644,11 @@ pub fn view_reconnecting(
             Ok(()) => return Ok(()),
             Err(error) if reconnect_for.is_zero() => return Err(error),
             Err(error) => {
+                if let Some(window) = window.as_mut() {
+                    // Replace the departed session's native buffer pointer before
+                    // pumping more desktop events during reconnection.
+                    window.update_with_buffer(&VIEWER_STATUS_PIXEL, 1, 1)?;
+                }
                 if established || outage_started.is_none() {
                     outage_started = Some(Instant::now());
                 }
@@ -1556,11 +1713,7 @@ fn install_ordered_key_input(window: &mut minifb::Window) -> OrderedKeyQueue {
 fn open_viewer_window(title: &str) -> Result<minifb::Window, Box<dyn Error>> {
     let mut window =
         open_sized_viewer_window(title, STATUS_SURFACE_WIDTH, STATUS_SURFACE_HEIGHT, true)?;
-    window.update_with_buffer(
-        &vec![0x10_10_18; STATUS_SURFACE_WIDTH * STATUS_SURFACE_HEIGHT],
-        STATUS_SURFACE_WIDTH,
-        STATUS_SURFACE_HEIGHT,
-    )?;
+    window.update_with_buffer(&VIEWER_STATUS_PIXEL, 1, 1)?;
     Ok(window)
 }
 
@@ -1581,6 +1734,8 @@ fn open_sized_viewer_window(
         },
     )?;
     window.set_target_fps(0);
+    #[cfg(target_os = "macos")]
+    macos_input::prepare_window(&window);
     if install_menu {
         let mut display_menu = minifb::Menu::new("Display")?;
         display_menu
@@ -1689,6 +1844,13 @@ fn view_attempt(
     let mut received_frames = 0_u64;
     let mut match_host_aspect = false;
     let mut decoder = media_decoder(selection.mode)?;
+    // macOS idle trials support on-demand drawing. The override is for controlled
+    // comparisons only; Linux/Windows presentation remains untuned.
+    #[cfg(target_os = "macos")]
+    let on_demand_rendering = std::env::var_os("ASCRY_MACOS_RENDER").as_deref()
+        != Some(std::ffi::OsStr::new("continuous"));
+    #[cfg(not(target_os = "macos"))]
+    let on_demand_rendering = false;
     let mut transport = ViewerTransport::new(channel)?;
     let request_depth = frame_request_depth(selection.mode);
     let mut outstanding = VecDeque::with_capacity(request_depth);
@@ -1707,10 +1869,45 @@ fn view_attempt(
         requested_frames += 1;
     }
 
+    let mut viewer_visible = true;
+    let mut last_control = Instant::now();
     loop {
+        #[cfg(target_os = "macos")]
+        let wake_generation = macos_input::wake_generation();
+        #[cfg(target_os = "macos")]
+        let visible = window.as_ref().is_none_or(macos_input::is_visible);
+        #[cfg(not(target_os = "macos"))]
+        let visible = true; // Linux/Windows visibility observation is not tuned yet.
+        if visible != viewer_visible || last_control.elapsed() >= Duration::from_secs(5) {
+            let mut control = Vec::new();
+            ascry_protocol::write_video_control(visible, &mut control)?;
+            transport.sender.send(&control)?;
+            last_control = Instant::now();
+            viewer_visible = visible;
+        }
+        if viewer_visible {
+            while outstanding.len() < request_depth {
+                frame_request.clear();
+                write_frame_request(
+                    FrameRequest {
+                        target_fps: cadence.target_fps(),
+                        target_bitrate_kbps: cadence.target_bitrate_bps() / 1_000,
+                    },
+                    &mut frame_request,
+                )?;
+                outstanding.push_back(Instant::now());
+                transport.sender.send(&frame_request)?;
+                requested_frames += 1;
+            }
+        }
         if let Some(driver) = driver.as_mut() {
             input_state.record_poll();
-            if !driver.poll(&mut transport.sender, frame_size, requested_frames)? {
+            if !driver.poll(
+                &mut transport.sender,
+                frame_size,
+                requested_frames,
+                window.as_ref(),
+            )? {
                 send_input(&mut transport.sender, InputEvent::ReleaseAll)?;
                 send_disconnect(&mut transport.sender)?;
                 return Ok(());
@@ -1719,8 +1916,13 @@ fn view_attempt(
         // Pump desktop events even when no complete video message has arrived.
         // The reader retains partial encrypted records; timeouts here never retry
         // a partially consumed Noise record or compromise message ordering.
+        #[cfg(target_os = "macos")]
+        let response = transport.receive(Duration::ZERO)?;
+        #[cfg(not(target_os = "macos"))]
         let response = transport.receive(Duration::from_millis(4))?;
         if response.is_none() {
+            #[cfg(target_os = "macos")]
+            macos_input::wait_for_events(wake_generation);
             if let Some(active_window) = window.as_mut() {
                 active_window.update();
                 if !active_window.is_open() {
@@ -1745,6 +1947,10 @@ fn view_attempt(
             continue;
         }
         let response = response.expect("complete frame above");
+        if message_type(&response)? == MessageType::VideoControl {
+            ascry_protocol::read_video_control(&response)?;
+            continue;
+        }
         let requested_at = outstanding
             .pop_front()
             .ok_or("frame arrived without an outstanding request")?;
@@ -1755,7 +1961,7 @@ fn view_attempt(
         }
         // Keep the host's two-frame pipeline full while this frame is decoded and drawn.
         // Automation sends later so its capture barriers retain their request ordering.
-        if driver.is_none() {
+        if driver.is_none() && viewer_visible {
             frame_request.clear();
             write_frame_request(
                 FrameRequest {
@@ -1769,7 +1975,9 @@ fn view_attempt(
             requested_frames += 1;
         }
         let payload = response;
+        let decode_started = Instant::now();
         let update = decoder.decode(header.codec, header.width, header.height, payload)?;
+        let decode_elapsed = decode_started.elapsed();
         let changed = !matches!(&update, DecodedUpdate::Unchanged);
         if changed {
             interval_updates += 1;
@@ -1797,11 +2005,23 @@ fn view_attempt(
             send_disconnect(&mut transport.sender)?;
             return Ok(());
         }
-        active_window.update_with_buffer(
-            &display_pixels,
-            usize::from(header.width),
-            usize::from(header.height),
-        )?;
+        let submit_started = Instant::now();
+        // Update the native buffer pointer even while hidden: in-flight reference
+        // updates may replace storage that the native renderer still references.
+        if changed || (viewer_visible && !on_demand_rendering) {
+            active_window.update_with_buffer(
+                &display_pixels,
+                usize::from(header.width),
+                usize::from(header.height),
+            )?;
+        } else {
+            active_window.update();
+        }
+        #[cfg(target_os = "macos")]
+        if on_demand_rendering {
+            macos_input::render_on_demand(active_window, changed && viewer_visible)?;
+        }
+        let submit_elapsed = submit_started.elapsed();
         frame_size = Some((header.width, header.height));
         match_host_aspect |= active_window.is_menu_pressed() == Some(MATCH_HOST_ASPECT_MENU_ID);
         if driver.is_none() {
@@ -1817,14 +2037,24 @@ fn view_attempt(
         }
         received_frames += 1;
         if let Some(driver) = driver.as_mut() {
-            driver.frame(received_frames, &header, &display_pixels)?;
+            driver.frame(
+                received_frames,
+                &header,
+                &display_pixels,
+                driver::FrameTiming {
+                    decode: decode_elapsed,
+                    submit: submit_elapsed,
+                    request_age: requested_at.elapsed(),
+                },
+            )?;
         }
 
         let request_to_render = requested_at.elapsed();
         if adaptation_warmup > 0 {
             adaptation_warmup -= 1;
         } else if cadence.observe(DeliverySample {
-            request_to_render,
+            request_to_render: request_to_render
+                .saturating_sub(Duration::from_micros(u64::from(header.source_wait_micros))),
             request_depth: u8::try_from(request_depth)?,
             payload_bytes: header.payload_length,
             changed,
@@ -1837,7 +2067,7 @@ fn view_attempt(
             );
         }
 
-        if driver.is_some() {
+        if driver.is_some() && viewer_visible {
             frame_request.clear();
             write_frame_request(
                 FrameRequest {
@@ -1852,7 +2082,7 @@ fn view_attempt(
         }
 
         interval_frames += 1;
-        interval_megabits += f64::from(header.payload_length + 32) * 8.0 / 1_000_000.0;
+        interval_megabits += f64::from(header.payload_length + 36) * 8.0 / 1_000_000.0;
         let interval = interval_started.elapsed();
         if interval >= Duration::from_secs(1) {
             let fps = f64::from(interval_frames) / interval.as_secs_f64();
@@ -2006,6 +2236,19 @@ fn apply_decoded_update(
 ) -> Result<(), Box<dyn Error>> {
     match update {
         DecodedUpdate::Unchanged => {}
+        DecodedUpdate::FullRgb32 {
+            width,
+            height,
+            pixels,
+        } => {
+            if width != frame_width
+                || height != frame_height
+                || pixels.len() != usize::from(width) * usize::from(height)
+            {
+                return Err("decoded packed frame dimensions do not match pixels".into());
+            }
+            *display_pixels = pixels;
+        }
         DecodedUpdate::FullRgb { width, height, rgb } => {
             if width != frame_width || height != frame_height {
                 return Err("decoded full frame dimensions changed unexpectedly".into());
@@ -2379,10 +2622,91 @@ pub fn view(
 
 #[cfg(test)]
 mod tests {
+    use super::source_wait_since;
     use super::{
         ascii_key, closest_matching_aspect_size, host_target_bitrate_bps, paste_shortcut_pressed,
         viewer_title,
     };
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn packed_decoder_pixels_transfer_without_an_intermediate_copy() {
+        let packed = vec![0x00ff_0000, 0x0000_ff00];
+        let pointer = packed.as_ptr();
+        let mut display = Vec::new();
+        super::apply_decoded_update(
+            &mut display,
+            2,
+            1,
+            ascry_media::DecodedUpdate::FullRgb32 {
+                width: 2,
+                height: 1,
+                pixels: packed,
+            },
+        )
+        .unwrap();
+        assert_eq!(display, [0x00ff_0000, 0x0000_ff00]);
+        assert_eq!(display.as_ptr(), pointer);
+        assert!(
+            super::apply_decoded_update(
+                &mut display,
+                2,
+                1,
+                ascry_media::DecodedUpdate::FullRgb32 {
+                    width: 2,
+                    height: 1,
+                    pixels: vec![0]
+                }
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn visibility_bursts_cannot_starve_bounded_frame_requests() {
+        let state = super::VideoState::default();
+        let (send, receive) = std::sync::mpsc::sync_channel(4);
+        for n in 0..10_000 {
+            state.notify_control(n % 2 == 0, &send).unwrap();
+        }
+        for _ in 0..2 {
+            send.try_send(super::VideoJob::Frame {
+                request: ascry_protocol::FrameRequest {
+                    target_fps: 60,
+                    target_bitrate_kbps: 20_000,
+                },
+                received_at: Instant::now(),
+            })
+            .unwrap_or_else(|_| panic!("visibility controls filled the frame queue"));
+        }
+        assert!(matches!(
+            receive.try_recv().unwrap(),
+            super::VideoJob::Control
+        ));
+        assert!(matches!(
+            receive.try_recv().unwrap(),
+            super::VideoJob::Frame { .. }
+        ));
+        assert!(matches!(
+            receive.try_recv().unwrap(),
+            super::VideoJob::Frame { .. }
+        ));
+        assert!(receive.try_recv().is_err());
+        assert!(!state.visible.load(std::sync::atomic::Ordering::Acquire));
+    }
+
+    #[test]
+    fn deliberate_wait_accounts_for_queue_overlap_without_counting_prior_time() {
+        let start = Instant::now();
+        let ms = Duration::from_millis;
+        let waits = std::collections::VecDeque::from([
+            (start, start + ms(200)),
+            (start + ms(220), start + ms(420)),
+        ]);
+        assert_eq!(source_wait_since(start + ms(150), &waits), ms(250));
+        assert_eq!(source_wait_since(start + ms(300), &waits), ms(120));
+        assert_eq!(source_wait_since(start + ms(500), &waits), Duration::ZERO);
+    }
 
     #[test]
     fn configured_authorization_observes_pairing_and_revocation_without_restart() {

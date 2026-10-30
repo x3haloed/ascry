@@ -45,6 +45,7 @@ struct BitrateProbe {
 
 struct CadenceProbe {
     previous_fps: u8,
+    recovery: bool,
     baseline_p95_micros: u64,
     skip_frames: u8,
     samples: SampleWindow,
@@ -70,6 +71,7 @@ pub struct CadenceController {
     target_bitrate_bps: u32,
     slow_changed_samples: u8,
     responsive_samples: u16,
+    recovery_samples: u16,
     recent: SampleWindow,
     bitrate_probe: Option<BitrateProbe>,
     bitrate_ineffective: bool,
@@ -109,6 +111,7 @@ impl CadenceController {
             target_bitrate_bps: maximum_bitrate_bps,
             slow_changed_samples: 0,
             responsive_samples: 0,
+            recovery_samples: 0,
             recent: SampleWindow::default(),
             bitrate_probe: None,
             bitrate_ineffective: false,
@@ -149,6 +152,9 @@ impl CadenceController {
 
         if changed {
             self.recent.push(service_latency, sample.payload_bytes);
+        }
+        if self.probe_recovery(sample, severe) {
+            return true;
         }
 
         if slow
@@ -229,6 +235,36 @@ impl CadenceController {
         false
     }
 
+    // A lower ceiling can itself prevent the latency threshold for ordinary
+    // recovery from being reached. Periodically test upward using changed-image
+    // evidence; never infer headroom from quiet heartbeats or one fast frame.
+    fn probe_recovery(&mut self, sample: DeliverySample, severe: bool) -> bool {
+        if severe || self.target_fps == self.maximum_fps {
+            self.recovery_samples = 0;
+            return false;
+        }
+        if !sample.changed || sample.payload_bytes == 0 {
+            return false;
+        }
+        self.recovery_samples = self.recovery_samples.saturating_add(1);
+        if self.recovery_samples < u16::from(self.target_fps).saturating_mul(3).max(32)
+            || self.recent.count < EVIDENCE_FRAMES
+        {
+            return false;
+        }
+        self.recovery_samples = 0;
+        self.cadence_probe = Some(CadenceProbe {
+            previous_fps: self.target_fps,
+            recovery: true,
+            baseline_p95_micros: self.recent.latency_p95(),
+            skip_frames: sample.request_depth,
+            samples: SampleWindow::default(),
+        });
+        self.target_fps = self.target_fps.saturating_mul(2).min(self.maximum_fps);
+        self.recent = SampleWindow::default();
+        true
+    }
+
     fn observe_bitrate_probe(
         &mut self,
         sample: DeliverySample,
@@ -271,6 +307,7 @@ impl CadenceController {
             self.bitrate_ineffective = true;
             self.cadence_probe = Some(CadenceProbe {
                 previous_fps: self.target_fps,
+                recovery: false,
                 baseline_p95_micros: after_p95,
                 skip_frames: sample.request_depth,
                 samples: SampleWindow::default(),
@@ -289,8 +326,15 @@ impl CadenceController {
     ) -> Option<bool> {
         let probe = self.cadence_probe.as_mut()?;
         if severe {
+            let previous = probe.previous_fps;
+            let recovery = probe.recovery;
             self.cadence_probe = None;
-            self.target_fps = (self.target_fps / 2).max(2);
+            self.target_fps = if recovery {
+                previous
+            } else {
+                (self.target_fps / 2).max(2)
+            };
+            self.recovery_samples = 0;
             return Some(true);
         }
         if sample.changed && sample.payload_bytes > 0 {
@@ -303,8 +347,13 @@ impl CadenceController {
         if probe.samples.count < EVIDENCE_FRAMES {
             return Some(false);
         }
-        let improved = u128::from(probe.samples.latency_p95()) * 100
-            <= u128::from(probe.baseline_p95_micros) * 80;
+        let improved = if probe.recovery {
+            // Retain higher cadence only without a material tail-latency cost.
+            probe.samples.latency_p95() <= probe.baseline_p95_micros.saturating_add(5_000)
+        } else {
+            u128::from(probe.samples.latency_p95()) * 100
+                <= u128::from(probe.baseline_p95_micros) * 80
+        };
         let previous = probe.previous_fps;
         self.cadence_probe = None;
         self.adaptation_ineffective = true;
@@ -425,5 +474,47 @@ mod tests {
         }
         assert_eq!(controller.target_bitrate_bps(), 10_000_000);
         assert_eq!(controller.target_fps(), 60);
+    }
+    #[test]
+    fn recovery_probes_escape_a_reduced_ceiling_without_fast_threshold_samples() {
+        let mut controller = CadenceController::new(60);
+        controller.observe(pipelined(600, 100_000));
+        assert_eq!(controller.target_fps(), 30);
+        // The prior reduction did not help: prevent repeating downward probes.
+        controller.adaptation_ineffective = true;
+        for _ in 0..90 {
+            controller.observe(pipelined(70, 100_000));
+        }
+        assert_eq!(controller.target_fps(), 60);
+        for _ in 0..34 {
+            controller.observe(pipelined(30, 100_000));
+        }
+        assert_eq!(controller.target_fps(), 60);
+    }
+
+    #[test]
+    fn recovery_probe_reverts_a_higher_ceiling_that_worsens_tail_latency() {
+        let mut controller = CadenceController::new(60);
+        controller.target_fps = 30;
+        controller.adaptation_ineffective = true;
+        for _ in 0..90 {
+            controller.observe(pipelined(70, 100_000));
+        }
+        assert_eq!(controller.target_fps(), 60);
+        for _ in 0..34 {
+            controller.observe(pipelined(120, 100_000));
+        }
+        assert_eq!(controller.target_fps(), 30);
+    }
+
+    #[test]
+    fn quiet_heartbeats_do_not_start_recovery_probes() {
+        let mut controller = CadenceController::new(60);
+        controller.target_fps = 30;
+        for _ in 0..1000 {
+            controller.observe(pipelined(70, 0));
+        }
+        assert_eq!(controller.target_fps(), 30);
+        assert!(controller.cadence_probe.is_none());
     }
 }

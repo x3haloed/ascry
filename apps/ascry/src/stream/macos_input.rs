@@ -17,10 +17,67 @@ struct Event {
 }
 
 unsafe extern "C" {
+    fn ascry_viewer_wake();
+    fn ascry_viewer_wait(timeout_ms: u32, observed_generation: u64);
+    fn ascry_viewer_wake_generation() -> u64;
     fn ascry_input_open(window: *mut c_void) -> *mut c_void;
     fn ascry_input_poll(handle: *mut c_void, event: *mut Event) -> i32;
     fn ascry_input_close(handle: *mut c_void);
+    fn ascry_viewer_is_minimized(window: *mut c_void) -> i32;
+    fn ascry_viewer_prepare(window: *mut c_void);
+    fn ascry_viewer_set_minimized(window: *mut c_void, minimized: i32) -> i32;
+    fn ascry_viewer_visible(window: *mut c_void) -> i32;
+    fn ascry_render_on_demand(window: *mut c_void, redraw: i32) -> i32;
     fn ascry_launch_viewer(bundle: *const std::ffi::c_char, profile: *const std::ffi::c_char);
+}
+
+/// The native application owns the event queue; no window pointer crosses threads.
+pub(super) fn wake() {
+    unsafe { ascry_viewer_wake() };
+}
+pub(super) fn wake_generation() -> u64 {
+    unsafe { ascry_viewer_wake_generation() }
+}
+pub(super) fn wait_for_events(observed_generation: u64) {
+    unsafe { ascry_viewer_wait(200, observed_generation) };
+}
+
+pub(super) fn prepare_window(window: &minifb::Window) {
+    unsafe { ascry_viewer_prepare(window.get_window_handle()) };
+}
+
+pub(super) fn is_minimized(window: &minifb::Window) -> bool {
+    unsafe { ascry_viewer_is_minimized(window.get_window_handle()) != 0 }
+}
+
+pub(super) fn set_minimized(
+    window: &minifb::Window,
+    minimized: bool,
+) -> Result<bool, Box<dyn Error>> {
+    let state =
+        unsafe { ascry_viewer_set_minimized(window.get_window_handle(), i32::from(minimized)) };
+    if state < 0 {
+        return Err("native window state requires the main viewer thread".into());
+    }
+    Ok(state != 0)
+}
+
+/// macOS native visibility is authoritative; focus alone never suspends a view.
+pub(super) fn is_visible(window: &minifb::Window) -> bool {
+    unsafe { ascry_viewer_visible(window.get_window_handle()) != 0 }
+}
+
+/// Configure minifb's native Metal view without taking ownership of the window.
+pub(super) fn render_on_demand(
+    window: &minifb::Window,
+    redraw: bool,
+) -> Result<(), Box<dyn Error>> {
+    if unsafe { ascry_render_on_demand(window.get_window_handle(), i32::from(redraw)) } == 0 {
+        return Err(
+            "macOS on-demand rendering requires the viewer's Metal view on its main thread".into(),
+        );
+    }
+    Ok(())
 }
 
 pub(super) struct Input {

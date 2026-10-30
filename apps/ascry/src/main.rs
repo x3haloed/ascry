@@ -12,6 +12,10 @@ mod identity;
 #[cfg(target_os = "linux")]
 mod linux_console;
 #[cfg(target_os = "macos")]
+mod macos_capture_policy;
+#[cfg(target_os = "macos")]
+mod macos_decode;
+#[cfg(target_os = "macos")]
 mod macos_display_power;
 #[cfg(target_os = "macos")]
 mod macos_h264;
@@ -849,7 +853,7 @@ fn main() {
         Some(command) if command == std::ffi::OsStr::new("stream-benchmark") => {
             let Some(identity_path) = arguments.next() else {
                 exit_with_usage(
-                    "stream-benchmark requires IDENTITY_PATH EXPECTED_HOST_KEY ADDRESS [FRAMES] [BITRATE_KBPS] [FINAL_BITRATE_KBPS]",
+                    "stream-benchmark requires IDENTITY_PATH EXPECTED_HOST_KEY ADDRESS [FRAMES] [BITRATE_KBPS] [FINAL_BITRATE_KBPS] [FPS]",
                 );
             };
             let Some(expected_host) = arguments.next().and_then(|value| value.into_string().ok())
@@ -870,16 +874,26 @@ fn main() {
             let final_bitrate_kbps = arguments
                 .next()
                 .and_then(|value| value.to_str()?.parse().ok());
+            let maximum_fps = match arguments.next() {
+                Some(value) => match value.to_str().and_then(|value| value.parse::<u8>().ok()) {
+                    Some(value @ 2..=60) => value,
+                    _ => exit_with_usage("benchmark FPS must be an integer in 2..=60"),
+                },
+                None => 60,
+            };
             let result = identity::load(Path::new(&identity_path)).and_then(|identity| {
                 let expected_host = identity::parse_public(&expected_host)?;
                 stream::benchmark(
                     &address,
                     &identity,
                     &expected_host,
-                    frames,
-                    target_bitrate_kbps,
-                    final_bitrate_kbps,
-                    false,
+                    stream::BenchmarkSettings {
+                        frame_count: frames,
+                        target_bitrate_kbps,
+                        final_bitrate_kbps,
+                        adaptive: false,
+                        maximum_fps,
+                    },
                 )
             });
             if let Err(error) = result {
@@ -913,10 +927,13 @@ fn main() {
                     &address,
                     &identity,
                     &expected_host,
-                    frames,
-                    20_000,
-                    None,
-                    true,
+                    stream::BenchmarkSettings {
+                        frame_count: frames,
+                        target_bitrate_kbps: 20_000,
+                        final_bitrate_kbps: None,
+                        adaptive: true,
+                        maximum_fps: 60,
+                    },
                 )
             });
             if let Err(error) = result {
