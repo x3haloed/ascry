@@ -63,6 +63,12 @@ pub struct AuthorizedPeer<'a> {
 }
 
 #[derive(Clone, Copy)]
+pub enum Authorization<'a> {
+    Fixed(&'a [AuthorizedPeer<'a>]),
+    Configuration(&'a Path),
+}
+
+#[derive(Clone, Copy)]
 struct HostMedia {
     target_fps: u32,
     mode: MediaMode,
@@ -298,7 +304,7 @@ pub fn serve(
     bind_address: &str,
     target_fps: u32,
     identity: &StaticIdentity,
-    authorized_clients: &[AuthorizedPeer<'_>],
+    authorization: Authorization<'_>,
     display: Option<&str>,
     log_path: Option<&Path>,
     media_mode: MediaMode,
@@ -340,7 +346,7 @@ pub fn serve(
             peer,
             media,
             identity,
-            authorized_clients,
+            authorization,
             display,
             &mut log_file,
         ) {
@@ -375,7 +381,7 @@ fn serve_client(
     peer: std::net::SocketAddr,
     media: HostMedia,
     identity: &StaticIdentity,
-    authorized_clients: &[AuthorizedPeer<'_>],
+    authorization: Authorization<'_>,
     display: Option<&str>,
     log_file: &mut Option<std::fs::File>,
 ) -> Result<(), Box<dyn Error>> {
@@ -383,17 +389,9 @@ fn serve_client(
     client.set_read_timeout(Some(SESSION_IO_TIMEOUT))?;
     client.set_write_timeout(Some(SESSION_IO_TIMEOUT))?;
     let mut channel = SecureChannel::accept(client, identity)?;
-    let authorized_keys: Vec<_> = authorized_clients
-        .iter()
-        .map(|client| *client.key)
-        .collect();
-    channel.require_remote_any(&authorized_keys)?;
+    let authorized_name = authorize_viewer(&channel, authorization)?;
     #[cfg(target_os = "macos")]
     let _display_wake = crate::macos_display_power::RemoteDisplayWake::acquire()?;
-    let authorized_name = authorized_clients
-        .iter()
-        .find(|client| client.key == channel.remote_static_key())
-        .map_or("unknown", |client| client.name);
     host_log(
         log_file,
         &format!("authorized viewer '{authorized_name}' connected from {peer}"),
@@ -495,6 +493,36 @@ fn serve_client(
     session_result?;
     release_result?;
     worker_result
+}
+
+fn authorize_viewer(
+    channel: &SecureChannel<TcpStream>,
+    authorization: Authorization<'_>,
+) -> Result<String, Box<dyn Error>> {
+    let configured;
+    let peers;
+    let clients = match authorization {
+        Authorization::Fixed(clients) => clients,
+        Authorization::Configuration(path) => {
+            configured = crate::host_config::load(path)?;
+            peers = configured
+                .authorized_clients
+                .iter()
+                .map(|client| AuthorizedPeer {
+                    name: &client.name,
+                    key: &client.key,
+                })
+                .collect::<Vec<_>>();
+            &peers
+        }
+    };
+    let keys: Vec<_> = clients.iter().map(|client| *client.key).collect();
+    channel.require_remote_any(&keys)?;
+    Ok(clients
+        .iter()
+        .find(|client| client.key == channel.remote_static_key())
+        .map_or("unknown", |client| client.name)
+        .to_owned())
 }
 
 fn run_video_worker(
@@ -2355,6 +2383,39 @@ mod tests {
         ascii_key, closest_matching_aspect_size, host_target_bitrate_bps, paste_shortcut_pressed,
         viewer_title,
     };
+
+    #[test]
+    fn configured_authorization_observes_pairing_and_revocation_without_restart() {
+        use ascry_session::{SecureChannel, generate_identity};
+        use std::net::{TcpListener, TcpStream};
+        let directory =
+            std::env::temp_dir().join(format!("ascry-live-auth-{}", std::process::id()));
+        let path = directory.join("host.conf");
+        let host = crate::host_config::create_unpaired(&path).unwrap();
+        let client = generate_identity().unwrap();
+        let key = *client.public_key();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (socket, _) = listener.accept().unwrap();
+            let channel = SecureChannel::accept(socket, &host).unwrap();
+            let authorization = super::Authorization::Configuration(&path);
+            assert!(super::authorize_viewer(&channel, authorization).is_err());
+            crate::host_config::authorize_client(&path, "paired-mac", &key).unwrap();
+            assert_eq!(
+                super::authorize_viewer(&channel, authorization).unwrap(),
+                "paired-mac"
+            );
+            crate::host_config::revoke_client(&path, "paired-mac").unwrap();
+            assert!(super::authorize_viewer(&channel, authorization).is_err());
+            std::fs::write(&path, "invalid configuration").unwrap();
+            assert!(super::authorize_viewer(&channel, authorization).is_err());
+            std::fs::remove_dir_all(directory).unwrap();
+        });
+        let _channel =
+            SecureChannel::connect(TcpStream::connect(address).unwrap(), &client).unwrap();
+        server.join().unwrap();
+    }
 
     #[test]
     fn aspect_snap_changes_the_closest_window_dimension() {

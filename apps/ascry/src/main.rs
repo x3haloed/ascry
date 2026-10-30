@@ -209,7 +209,7 @@ fn main() {
                     &bind_address,
                     target_fps,
                     &identity,
-                    &authorized_clients,
+                    stream::Authorization::Fixed(&authorized_clients),
                     None,
                     None,
                     ascry_protocol::MediaMode::AdaptiveQoi,
@@ -341,7 +341,7 @@ fn main() {
                 .next()
                 .and_then(|value| value.to_str()?.parse().ok())
                 .unwrap_or(1_000);
-            match nearby::discover(std::time::Duration::from_millis(wait_ms)) {
+            match nearby::discover_all(std::time::Duration::from_millis(wait_ms)) {
                 Ok(computers) if computers.is_empty() => println!("nearby_status: none found"),
                 Ok(computers) => {
                     for computer in computers {
@@ -1063,19 +1063,11 @@ fn serve_config_on_display(
         }
     }
     let identity = identity::load(&config.identity_path)?;
-    let authorized_clients: Vec<_> = config
-        .authorized_clients
-        .iter()
-        .map(|client| stream::AuthorizedPeer {
-            name: &client.name,
-            key: &client.key,
-        })
-        .collect();
     stream::serve(
         &config.bind_address,
         config.target_fps,
         &identity,
-        &authorized_clients,
+        stream::Authorization::Configuration(config_path),
         config.display.as_deref(),
         config.log_path.as_deref(),
         config.media_mode,

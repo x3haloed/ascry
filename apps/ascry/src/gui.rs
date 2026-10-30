@@ -54,6 +54,11 @@ enum Screen {
     ChooseRole,
     Discovering,
     Nearby(Vec<crate::nearby::NearbyComputer>),
+    DiscoveryProblem(String),
+    PairByAddress {
+        address: String,
+        error: Option<String>,
+    },
     ClientVerification {
         computer: String,
         phrase: String,
@@ -72,7 +77,10 @@ enum Screen {
 }
 
 enum Event {
-    Discovered(Result<Vec<crate::nearby::NearbyComputer>, String>),
+    Discovered {
+        generation: u64,
+        result: Result<Vec<crate::nearby::NearbyComputer>, String>,
+    },
     ClientVerification {
         computer: String,
         phrase: String,
@@ -96,6 +104,7 @@ struct AscryApp {
     events_rx: Receiver<Event>,
     host_decision: Option<Sender<bool>>,
     discovery_stop: Option<Arc<AtomicBool>>,
+    discovery_generation: u64,
 }
 
 impl AscryApp {
@@ -120,6 +129,7 @@ impl AscryApp {
             events_rx,
             host_decision: None,
             discovery_stop: None,
+            discovery_generation: 0,
         }
     }
 
@@ -145,18 +155,16 @@ impl AscryApp {
     fn receive_events(&mut self, context: &egui::Context) {
         while let Ok(event) = self.events_rx.try_recv() {
             match event {
-                Event::Discovered(Ok(computers))
-                    if matches!(self.screen, Screen::Discovering | Screen::Nearby(_)) =>
+                Event::Discovered { generation, result }
+                    if generation == self.discovery_generation
+                        && matches!(self.screen, Screen::Discovering | Screen::Nearby(_)) =>
                 {
-                    self.screen = Screen::Nearby(computers);
-                }
-                Event::Discovered(Ok(_)) => {}
-                Event::Discovered(Err(detail)) => {
-                    self.screen = Screen::Problem {
-                        title: "Nearby search didn’t work".into(),
-                        detail,
+                    self.screen = match result {
+                        Ok(computers) => Screen::Nearby(computers),
+                        Err(detail) => Screen::DiscoveryProblem(detail),
                     };
                 }
+                Event::Discovered { .. } => {}
                 Event::ClientVerification { computer, phrase } => {
                     self.screen = Screen::ClientVerification { computer, phrase };
                 }
@@ -196,13 +204,18 @@ impl AscryApp {
         let sender = self.events_tx.clone();
         let context = context.clone();
         let stop = Arc::new(AtomicBool::new(false));
+        let generation = self.discovery_generation;
         self.discovery_stop = Some(Arc::clone(&stop));
         std::thread::spawn(move || {
             while !stop.load(Ordering::Acquire) {
-                let result = crate::nearby::discover(Duration::from_secs(2))
+                let result = crate::nearby::discover_all(Duration::from_secs(2))
                     .map_err(|error| error.to_string());
                 let failed = result.is_err();
-                if sender.send(Event::Discovered(result)).is_err() {
+                if stop.load(Ordering::Acquire)
+                    || sender
+                        .send(Event::Discovered { generation, result })
+                        .is_err()
+                {
                     break;
                 }
                 context.request_repaint();
@@ -214,23 +227,28 @@ impl AscryApp {
     }
 
     fn stop_discovery(&mut self) {
+        self.discovery_generation = self.discovery_generation.wrapping_add(1);
         if let Some(stop) = self.discovery_stop.take() {
             stop.store(true, Ordering::Release);
         }
     }
 
-    fn start_client_pairing(
-        &mut self,
-        context: &egui::Context,
-        computer: &crate::nearby::NearbyComputer,
-    ) {
+    fn enter_address(&mut self) {
         self.stop_discovery();
-        let profile = unique_profile_path(&self.root, &computer.name);
+        self.screen = Screen::PairByAddress {
+            address: String::new(),
+            error: None,
+        };
+    }
+
+    fn start_client_pairing(&mut self, context: &egui::Context, name: &str, address: &str) {
+        self.stop_discovery();
+        let profile = unique_profile_path(&self.root, name);
         let device_name = local_device_name();
         let sender = self.events_tx.clone();
         let context = context.clone();
-        let name = computer.name.clone();
-        let address = computer.pairing_address.to_string();
+        let name = name.to_owned();
+        let address = address.to_owned();
         self.screen = Screen::ClientVerification {
             computer: name.clone(),
             phrase: "Creating a secure connection…".into(),
@@ -276,7 +294,6 @@ impl AscryApp {
                     PAIR_ADDRESS,
                     HOST_ADDRESS,
                     &local_device_name(),
-                    true,
                     |request| {
                         let (decision_tx, decision_rx) = mpsc::channel();
                         if sender
@@ -457,6 +474,14 @@ impl AscryApp {
                 ui.spinner();
                 ui.label("Ascry is checking your nearby network.");
             }
+            Screen::DiscoveryProblem(detail) => {
+                ui.heading("Nearby search didn’t work");
+                ui.label(detail.as_str());
+                ui.label("You can enter the other computer’s address or try searching again.");
+                if ui.button("Try again").clicked() {
+                    self.start_discovery(context);
+                }
+            }
             Screen::Nearby(computers) => {
                 ui.heading("Choose your computer");
                 if computers.is_empty() {
@@ -464,7 +489,7 @@ impl AscryApp {
                         ui.spinner();
                         ui.label("Still looking…");
                     });
-                    ui.label("Start Ascry on the other computer whenever you’re ready.");
+                    ui.label("On the other computer, open Ascry and choose Add a computer, then Allow access to this computer.");
                 } else {
                     ui.label("Ascry will keep looking for computers ready to allow access.");
                 }
@@ -475,25 +500,41 @@ impl AscryApp {
                         selected = Some(index);
                     }
                 }
-                ui.add_space(18.0);
-                let invitation_clicked = ui
-                    .link("Can’t see your computer? Use a one-time invitation")
-                    .clicked();
                 if let Some(index) = selected {
                     let computer = computers.remove(index);
-                    self.start_client_pairing(context, &computer);
-                } else if invitation_clicked {
-                    self.stop_discovery();
-                    self.screen = Screen::Problem {
-                        title: "One-time invitations are coming next".into(),
-                        detail: "Nearby pairing is the supported graphical path in this slice."
-                            .into(),
-                    };
+                    self.start_client_pairing(
+                        context,
+                        &computer.name,
+                        &computer.pairing_address.to_string(),
+                    );
                 }
-                ui.add_space(10.0);
-                if ui.link("Back").clicked() {
-                    self.stop_discovery();
-                    self.screen = Screen::Home;
+            }
+            Screen::PairByAddress { address, error } => {
+                ui.heading("Add a computer by address");
+                ui.label("On that computer, open Ascry and choose Add a computer, then Allow access to this computer.");
+                ui.add_space(12.0);
+                ui.label("Computer name or IP address");
+                let input = ui.add(
+                    egui::TextEdit::singleline(address)
+                        .hint_text("desktop.local or 192.168.1.10")
+                        .desired_width(f32::INFINITY),
+                );
+                if let Some(error) = error.as_ref() {
+                    ui.colored_label(Color32::RED, error);
+                }
+                let connect = ui.button("Pair").clicked()
+                    || (input.lost_focus()
+                        && ui.input(|input| input.key_pressed(egui::Key::Enter)));
+                if connect {
+                    match pairing_endpoint(address) {
+                        Ok(endpoint) => {
+                            let name = address.trim().to_owned();
+                            self.start_client_pairing(context, &name, &endpoint);
+                        }
+                        Err(detail) => *error = Some(detail),
+                    }
+                } else if ui.link("Back to nearby computers").clicked() {
+                    self.start_discovery(context);
                 }
             }
             Screen::ClientVerification { computer, phrase } => {
@@ -575,6 +616,23 @@ impl AscryApp {
                 }
             }
         }
+        if matches!(
+            self.screen,
+            Screen::Discovering | Screen::Nearby(_) | Screen::DiscoveryProblem(_)
+        ) {
+            ui.add_space(18.0);
+            if ui
+                .link("Can’t see your computer? Enter its address")
+                .clicked()
+            {
+                self.enter_address();
+            }
+            ui.add_space(10.0);
+            if ui.link("Back").clicked() {
+                self.stop_discovery();
+                self.screen = Screen::Home;
+            }
+        }
     }
 }
 
@@ -647,6 +705,42 @@ fn local_device_name() -> String {
         })
         .take(63)
         .collect()
+}
+
+fn pairing_endpoint(input: &str) -> Result<String, String> {
+    let input = input.trim();
+    if input.is_empty() {
+        return Err("Enter the other computer’s name or IP address.".into());
+    }
+    if let Ok(address) = input.parse::<std::net::IpAddr>() {
+        return Ok(std::net::SocketAddr::new(address, 4950).to_string());
+    }
+    if let Ok(address) = input.parse::<std::net::SocketAddr>() {
+        return if address.port() == 0 {
+            Err("The pairing port must be between 1 and 65535.".into())
+        } else {
+            Ok(address.to_string())
+        };
+    }
+    let (host, port) = match input.split_once(':') {
+        Some((host, port)) => {
+            let port = port
+                .parse::<u16>()
+                .ok()
+                .filter(|port| *port > 0)
+                .ok_or("Use a computer name or IP address, optionally followed by :port.")?;
+            (host, port)
+        }
+        None => (input, 4950),
+    };
+    if host.is_empty()
+        || !host
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-'))
+    {
+        return Err("Use a computer name or IP address, without a URL or spaces.".into());
+    }
+    Ok(format!("{host}:{port}"))
 }
 
 fn remembered_computers(root: &Path) -> Vec<RememberedComputer> {
@@ -759,7 +853,79 @@ fn launch_connection(profile: &Path) -> Result<(), Box<dyn Error>> {
 mod tests {
     use std::fs;
 
-    use super::{migrate_legacy_profile, remembered_computers, unique_profile_path};
+    use super::{
+        migrate_legacy_profile, pairing_endpoint, remembered_computers, unique_profile_path,
+    };
+
+    fn test_app() -> super::AscryApp {
+        let (events_tx, events_rx) = std::sync::mpsc::channel();
+        super::AscryApp {
+            root: std::path::PathBuf::new(),
+            screen: super::Screen::Discovering,
+            computers: Vec::new(),
+            events_tx,
+            events_rx,
+            host_decision: None,
+            discovery_stop: None,
+            discovery_generation: 1,
+        }
+    }
+
+    #[test]
+    fn discovery_failure_keeps_address_entry_available_and_ignores_cancelled_results() {
+        use super::{Event, Screen};
+        let mut app = test_app();
+        let context = eframe::egui::Context::default();
+        app.events_tx
+            .send(Event::Discovered {
+                generation: 1,
+                result: Err("both transports unavailable".into()),
+            })
+            .unwrap();
+        app.receive_events(&context);
+        assert!(matches!(app.screen, Screen::DiscoveryProblem(_)));
+        app.enter_address();
+        app.events_tx
+            .send(Event::Discovered {
+                generation: 1,
+                result: Err("late error".into()),
+            })
+            .unwrap();
+        app.receive_events(&context);
+        assert!(matches!(app.screen, Screen::PairByAddress { .. }));
+        // A result from the cancelled worker must not replace a new search.
+        app.screen = Screen::Discovering;
+        app.events_tx
+            .send(Event::Discovered {
+                generation: 1,
+                result: Ok(Vec::new()),
+            })
+            .unwrap();
+        app.receive_events(&context);
+        assert!(matches!(app.screen, Screen::Discovering));
+        app.events_tx
+            .send(Event::Discovered {
+                generation: app.discovery_generation,
+                result: Ok(Vec::new()),
+            })
+            .unwrap();
+        app.receive_events(&context);
+        assert!(matches!(app.screen, Screen::Nearby(_)));
+    }
+
+    #[test]
+    fn pairing_addresses_support_dns_and_ipv6_without_accepting_urls() {
+        assert_eq!(
+            pairing_endpoint(" desktop.example.lan ").unwrap(),
+            "desktop.example.lan:4950"
+        );
+        assert_eq!(pairing_endpoint("192.168.1.2").unwrap(), "192.168.1.2:4950");
+        assert_eq!(pairing_endpoint("::1").unwrap(), "[::1]:4950");
+        assert_eq!(pairing_endpoint("[::1]:5555").unwrap(), "[::1]:5555");
+        for invalid in ["", "https://mini.lan", "mini lan", "mini:0", "mini:65536"] {
+            assert!(pairing_endpoint(invalid).is_err());
+        }
+    }
 
     #[test]
     fn each_computer_gets_an_independent_identity_directory() {

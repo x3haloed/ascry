@@ -42,7 +42,6 @@ pub fn host(
         pairing_address,
         host_address,
         device_name,
-        true,
         |request| {
             println!(
                 "pairing_request: allow '{}' from {}?",
@@ -61,11 +60,34 @@ pub fn host_with_approval<F>(
     pairing_address: &str,
     host_address: &str,
     device_name: &str,
-    reload_installed_host: bool,
     approve: F,
 ) -> Result<(), Box<dyn Error>>
 where
     F: FnOnce(ApprovalRequest) -> bool,
+{
+    // Older installed hosts cache their allowlist. Refresh them before the
+    // client sees success until running hosts can advertise live-reload support.
+    host_with_refresh(
+        config_path,
+        pairing_address,
+        host_address,
+        device_name,
+        approve,
+        crate::service::reload_host_authorization,
+    )
+}
+
+fn host_with_refresh<F, R>(
+    config_path: &Path,
+    pairing_address: &str,
+    host_address: &str,
+    device_name: &str,
+    approve: F,
+    refresh: R,
+) -> Result<(), Box<dyn Error>>
+where
+    F: FnOnce(ApprovalRequest) -> bool,
+    R: FnOnce() -> Result<(), Box<dyn Error>>,
 {
     validate_address(pairing_address)?;
     validate_address(host_address)?;
@@ -95,14 +117,7 @@ where
     match read_mode(&stream)? {
         INVITATION_MODE => {
             let channel = SecureChannel::accept_pairing(stream, &identity, &secret)?;
-            authorize(
-                config_path,
-                channel,
-                peer,
-                None,
-                reload_installed_host,
-                |_| true,
-            )
+            authorize(config_path, channel, peer, None, |_| true, refresh)
         }
         NEARBY_MODE => {
             let channel = SecureChannel::accept(stream, &identity)?;
@@ -111,8 +126,8 @@ where
                 channel,
                 peer,
                 Some(&nearby_host_address),
-                reload_installed_host,
                 approve,
+                refresh,
             )
         }
         _ => Err("unsupported pairing mode".into()),
@@ -135,8 +150,8 @@ fn authorize(
     mut channel: SecureChannel<TcpStream>,
     peer: SocketAddr,
     nearby_host_address: Option<&str>,
-    reload_installed_host: bool,
     approve: impl FnOnce(ApprovalRequest) -> bool,
+    refresh: impl FnOnce() -> Result<(), Box<dyn Error>>,
 ) -> Result<(), Box<dyn Error>> {
     let request = channel.receive()?;
     let name = read_request(&request)?;
@@ -153,12 +168,20 @@ fn authorize(
         }
     }
     crate::host_config::authorize_client(config_path, &name, channel.remote_static_key())?;
+    if let Err(error) = refresh() {
+        if let Err(rollback) = crate::host_config::revoke_client(config_path, &name) {
+            return Err(format!(
+                "host refresh failed: {error}; could not remove the incomplete pairing for '{name}': {rollback}"
+            ).into());
+        }
+        return Err(format!(
+            "host refresh failed; pairing was rolled back and can be retried: {error}"
+        )
+        .into());
+    }
     channel.send(&acknowledgement())?;
     println!("pairing_status: authorized '{name}' from {peer}");
-    if reload_installed_host {
-        crate::service::reload_host_authorization()?;
-        println!("pairing_status: host authorization reloaded");
-    }
+    println!("pairing_status: installed host authorization refreshed");
     Ok(())
 }
 
@@ -232,18 +255,45 @@ pub fn client_nearby_with_verification<F>(
 where
     F: FnOnce(String),
 {
+    client_nearby_with_timeouts(
+        config_path,
+        device_name,
+        pairing_address,
+        verified,
+        Duration::from_secs(10),
+        INVITATION_LIFETIME,
+    )
+}
+
+fn client_nearby_with_timeouts<F>(
+    config_path: &Path,
+    device_name: &str,
+    pairing_address: &str,
+    verified: F,
+    handshake_timeout: Duration,
+    approval_timeout: Duration,
+) -> Result<(), Box<dyn Error>>
+where
+    F: FnOnce(String),
+{
     if config_path.exists() {
         return Err(format!("client profile already exists: {}", config_path.display()).into());
     }
     validate_address(pairing_address)?;
     let identity = ascry_session::generate_identity()?;
-    let stream = crate::network::connect(pairing_address)?;
+    let stream = crate::network::connect(pairing_address).map_err(|error| {
+        format!("Could not reach pairing at {pairing_address}. Sign in on the other computer, open Ascry, and choose Add a computer, then Allow access to this computer. {error}")
+    })?;
     stream.set_nodelay(true)?;
+    stream.set_read_timeout(Some(handshake_timeout))?;
+    stream.set_write_timeout(Some(handshake_timeout))?;
     write_mode(&stream, NEARBY_MODE)?;
+    let approval_socket = stream.try_clone()?;
     let mut channel = SecureChannel::connect(stream, &identity)?;
     channel.send(&request(device_name)?)?;
     let host_address = read_details(&channel.receive()?)?;
     verified(verification_phrase(channel.handshake_hash()));
+    approval_socket.set_read_timeout(Some(approval_timeout))?;
     read_acknowledgement(&channel.receive()?)?;
     crate::client_config::create_with_identity(
         config_path,
@@ -430,6 +480,132 @@ mod tests {
         encode_invitation, parse_invitation, read_details, read_mode, read_request, rejection,
         request, verification_phrase,
     };
+
+    #[test]
+    fn pairing_waits_for_legacy_refresh_and_failed_refresh_can_be_retried() {
+        let directory =
+            std::env::temp_dir().join(format!("ascry-refresh-test-{}", std::process::id()));
+        let config = directory.join("host.conf");
+        let identity = crate::host_config::create_unpaired(&config).unwrap();
+        let expected_host = *identity.public_key();
+        let profile = directory.join("client/client.conf");
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server_config = config.clone();
+        let server = thread::spawn(move || {
+            let mut cached_keys = Vec::new(); // the pre-pairing legacy allowlist
+            for succeeds in [false, true] {
+                let (socket, peer) = listener.accept().unwrap();
+                socket
+                    .set_read_timeout(Some(Duration::from_secs(2)))
+                    .unwrap();
+                assert_eq!(read_mode(&socket).unwrap(), NEARBY_MODE);
+                let channel = ascry_session::SecureChannel::accept(socket, &identity).unwrap();
+                let result = super::authorize(
+                    &server_config,
+                    channel,
+                    peer,
+                    Some("127.0.0.1:4949"),
+                    |_| true,
+                    || {
+                        let updated = crate::host_config::load(&server_config)?;
+                        assert_eq!(updated.authorized_clients.len(), 1);
+                        if !succeeds {
+                            return Err("test supervisor unavailable".into());
+                        }
+                        cached_keys = updated
+                            .authorized_clients
+                            .iter()
+                            .map(|client| client.key)
+                            .collect();
+                        Ok(())
+                    },
+                );
+                assert_eq!(result.is_ok(), succeeds);
+            }
+            cached_keys
+        });
+        assert!(client_nearby(&profile, "review-client", &address.to_string()).is_err());
+        assert!(!profile.exists());
+        assert!(
+            crate::host_config::load(&config)
+                .unwrap()
+                .authorized_clients
+                .is_empty()
+        );
+        client_nearby(&profile, "review-client", &address.to_string()).unwrap();
+        let paired = crate::client_config::load(&profile).unwrap();
+        assert_eq!(paired.expected_host, expected_host);
+        let key = *crate::identity::load(&paired.identity_path)
+            .unwrap()
+            .public_key();
+        assert_eq!(server.join().unwrap(), vec![key]);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn stalled_handshake_times_out_without_creating_a_profile() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let (finished, wait) = std::sync::mpsc::channel();
+        let server = thread::spawn(move || {
+            let (_socket, _) = listener.accept().unwrap();
+            let _ = wait.recv_timeout(Duration::from_secs(3));
+        });
+        let profile = std::env::temp_dir().join(format!(
+            "ascry-stalled-pairing-{}/client.conf",
+            std::process::id()
+        ));
+        let start = Instant::now();
+        let result = super::client_nearby_with_timeouts(
+            &profile,
+            "test-mac",
+            &address.to_string(),
+            |_| {},
+            Duration::from_millis(200),
+            Duration::from_secs(2),
+        );
+        let elapsed = start.elapsed();
+        let _ = finished.send(());
+        server.join().unwrap();
+        assert!(result.is_err());
+        assert!(!profile.exists());
+        assert!(elapsed < Duration::from_secs(2));
+    }
+
+    #[test]
+    fn approval_uses_its_own_deadline_after_the_handshake() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = thread::spawn(move || {
+            let (socket, _) = listener.accept().unwrap();
+            socket
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            assert_eq!(read_mode(&socket).unwrap(), NEARBY_MODE);
+            let identity = ascry_session::generate_identity().unwrap();
+            let mut channel = ascry_session::SecureChannel::accept(socket, &identity).unwrap();
+            channel.receive().unwrap();
+            channel.send(&details("127.0.0.1:4949").unwrap()).unwrap();
+            thread::sleep(Duration::from_millis(500));
+            channel.send(&acknowledgement()).unwrap();
+        });
+        let directory =
+            std::env::temp_dir().join(format!("ascry-approval-deadline-{}", std::process::id()));
+        let profile = directory.join("client.conf");
+        let result = super::client_nearby_with_timeouts(
+            &profile,
+            "test-mac",
+            &address.to_string(),
+            |_| {},
+            Duration::from_millis(200),
+            Duration::from_secs(2),
+        );
+        server.join().unwrap();
+        result.unwrap();
+        assert!(profile.exists());
+        std::fs::remove_dir_all(directory).unwrap();
+    }
 
     #[test]
     fn invitation_and_request_round_trip_without_private_identity_material() {

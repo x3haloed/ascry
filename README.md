@@ -345,8 +345,12 @@ ascry pair-host ~/.config/ascry/host.conf 0.0.0.0:4950 home-host:4949 "Home comp
 
 It prints one `ascry-pair-v1|...` invitation and waits for one connection for at
 most five minutes. During that window it advertises `_ascry-pair._tcp` through
-standard local-network mDNS/DNS-SD. A nearby client can exercise the same browse
-path the graphical application will use with `ascry discover`.
+standard local-network mDNS/DNS-SD and answers UDP broadcast discovery. The
+graphical application and `ascry discover` search both transports and merge
+duplicate endpoints. If discovery is unavailable, choose **Enter its address**
+while searching or after a search error, then enter a hostname or IP address
+(optionally with a pairing port, default 4950). This uses the same verification
+phrase and explicit host approval as selecting a nearby computer.
 
 Selecting a discovered computer establishes an encrypted but not-yet-trusted
 Noise XX channel. Both computers derive the same three-word verification phrase
@@ -367,7 +371,11 @@ ascry pair ~/.config/ascry/home/client.conf travel-laptop 'INVITATION'
 
 The client creates its identity and pinned profile only after the host
 acknowledges the authenticated pairing. The host atomically adds the device and
-reloads its installed service. The invitation contains a bearer secret: do not
+refreshes its installed service before acknowledging, preserving compatibility
+with older hosts that cache their allowlists. If that refresh fails, the new
+authorization is rolled back so pairing can be retried. See
+[pairing and discovery](docs/pairing-discovery.md) for behavior and verification.
+The invitation contains a bearer secret: do not
 post it publicly. It authorizes only one pairing attempt, expires when the
 command exits, and never changes the normal host listener's rule that a client
 must already be listed.

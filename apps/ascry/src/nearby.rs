@@ -122,6 +122,43 @@ pub fn discover(wait: Duration) -> Result<Vec<NearbyComputer>, Box<dyn Error>> {
     Ok(found)
 }
 
+/// Search multicast DNS and broadcast concurrently; either can work when the
+/// network filters the other. Discovery never authorizes a device.
+pub fn discover_all(wait: Duration) -> Result<Vec<NearbyComputer>, Box<dyn Error>> {
+    std::thread::scope(|scope| {
+        let broadcast = scope.spawn(|| {
+            discover_udp("255.255.255.255:4950", wait).map_err(|error| error.to_string())
+        });
+        let multicast = discover(wait).map_err(|error| error.to_string());
+        let broadcast = broadcast.join().map_err(|_| "broadcast search stopped")?;
+        merge_discovery(multicast, broadcast)
+    })
+}
+
+fn merge_discovery(
+    multicast: Result<Vec<NearbyComputer>, String>,
+    broadcast: Result<Vec<NearbyComputer>, String>,
+) -> Result<Vec<NearbyComputer>, Box<dyn Error>> {
+    match (multicast, broadcast) {
+        (Err(multicast), Err(broadcast)) => {
+            Err(format!("Nearby search failed: {multicast}; {broadcast}").into())
+        }
+        (multicast, broadcast) => {
+            let mut found = multicast.unwrap_or_default();
+            for computer in broadcast.unwrap_or_default() {
+                if !found
+                    .iter()
+                    .any(|existing| existing.pairing_address == computer.pairing_address)
+                {
+                    found.push(computer);
+                }
+            }
+            found.sort_by(|left, right| left.name.cmp(&right.name));
+            Ok(found)
+        }
+    }
+}
+
 pub fn discover_udp(
     destination: &str,
     wait: Duration,
@@ -275,6 +312,34 @@ mod tests {
     use super::{
         Advertiser, discover_udp, discovery_request, offer, read_discovery_request, read_offer,
     };
+
+    #[test]
+    fn combined_discovery_deduplicates_and_survives_one_failed_transport() {
+        let computer = || super::NearbyComputer {
+            name: "Review host".into(),
+            pairing_address: "192.0.2.1:4950".parse().unwrap(),
+        };
+        assert_eq!(
+            super::merge_discovery(Ok(vec![computer()]), Ok(vec![computer()])).unwrap(),
+            vec![computer()]
+        );
+        assert_eq!(
+            super::merge_discovery(Err("mDNS unavailable".into()), Ok(vec![computer()])).unwrap(),
+            vec![computer()]
+        );
+        assert_eq!(
+            super::merge_discovery(Ok(vec![computer()]), Err("broadcast unavailable".into()))
+                .unwrap(),
+            vec![computer()]
+        );
+        let error = super::merge_discovery(
+            Err("mDNS unavailable".into()),
+            Err("broadcast unavailable".into()),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("mDNS unavailable") && error.contains("broadcast unavailable"));
+    }
 
     #[test]
     fn discovery_messages_round_trip_and_bind_address_to_packet_source() {
