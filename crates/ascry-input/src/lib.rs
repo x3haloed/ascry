@@ -127,3 +127,10 @@ pub fn request_permission() -> bool {
     #[cfg(not(target_os = "macos"))]
     true
 }
+
+/// Maps a macOS physical key code to the USB HID usage used on the wire.
+#[cfg(target_os = "macos")]
+#[must_use]
+pub fn macos_keyboard_usage(keycode: u16) -> Option<u16> {
+    (0x04..=0xe7).find(|usage| macos::hid_to_keycode(*usage) == Some(keycode))
+}

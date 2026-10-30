@@ -253,12 +253,7 @@ fn running_macos_host_agent() -> Result<u32, Box<dyn Error>> {
         .trim()
         .parse()?;
     let executable = home.join("Applications/Ascry Host.app/Contents/MacOS/ascry-host");
-    let output = Command::new("ps")
-        .args(["-p", &pid.to_string(), "-o", "command="])
-        .output()?;
-    if !output.status.success()
-        || String::from_utf8(output.stdout)?.trim() != executable.as_os_str()
-    {
+    if crate::macos_login::process_executable(pid)? != executable.canonicalize()? {
         return Err("the recorded macOS host agent is not running".into());
     }
     Ok(pid)

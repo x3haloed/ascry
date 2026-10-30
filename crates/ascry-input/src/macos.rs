@@ -4,7 +4,7 @@ use std::error::Error;
 use ascry_protocol::{InputEvent, PointerButton};
 use core_graphics::display::CGDisplay;
 use core_graphics::event::{
-    CGEvent, CGEventTapLocation, CGEventType, CGMouseButton, ScrollEventUnit,
+    CGEvent, CGEventFlags, CGEventTapLocation, CGEventType, CGMouseButton, ScrollEventUnit,
 };
 use core_graphics::event_source::{CGEventSource, CGEventSourceStateID};
 use core_graphics::geometry::CGPoint;
@@ -29,7 +29,7 @@ impl MacOsInput {
                 "macOS denied remote control; grant Accessibility permission to Ascry".into(),
             );
         }
-        let source = CGEventSource::new(CGEventSourceStateID::HIDSystemState)
+        let source = CGEventSource::new(CGEventSourceStateID::Private)
             .map_err(|()| "macOS could not create an input event source")?;
         let position = CGEvent::new(source.clone())
             .map_err(|()| "macOS could not read the pointer position")?
@@ -47,6 +47,7 @@ impl MacOsInput {
         let keycode = hid_to_keycode(usage).ok_or("unsupported macOS keyboard usage")?;
         let event = CGEvent::new_keyboard_event(self.source.clone(), keycode, pressed)
             .map_err(|()| "macOS could not create a keyboard event")?;
+        event.set_flags(modifier_flags(&self.held_keys, Some((usage, pressed))));
         event.post(CGEventTapLocation::HID);
         Ok(())
     }
@@ -76,6 +77,7 @@ impl MacOsInput {
             mouse_button,
         )
         .map_err(|()| "macOS could not create a pointer-button event")?;
+        event.set_flags(modifier_flags(&self.held_keys, None));
         event.post(CGEventTapLocation::HID);
         Ok(())
     }
@@ -100,11 +102,26 @@ impl InputInjector for MacOsInput {
                 );
                 let event = CGEvent::new_mouse_event(
                     self.source.clone(),
-                    CGEventType::MouseMoved,
+                    if self.held_buttons.contains(&PointerButton::Left) {
+                        CGEventType::LeftMouseDragged
+                    } else if self.held_buttons.contains(&PointerButton::Right) {
+                        CGEventType::RightMouseDragged
+                    } else if self.held_buttons.contains(&PointerButton::Middle) {
+                        CGEventType::OtherMouseDragged
+                    } else {
+                        CGEventType::MouseMoved
+                    },
                     self.position,
-                    CGMouseButton::Left,
+                    if self.held_buttons.contains(&PointerButton::Right) {
+                        CGMouseButton::Right
+                    } else if self.held_buttons.contains(&PointerButton::Middle) {
+                        CGMouseButton::Center
+                    } else {
+                        CGMouseButton::Left
+                    },
                 )
                 .map_err(|()| "macOS could not create a pointer event")?;
+                event.set_flags(modifier_flags(&self.held_keys, None));
                 event.post(CGEventTapLocation::HID);
             }
             InputEvent::PointerButton { button, pressed } => {
@@ -128,6 +145,7 @@ impl InputInjector for MacOsInput {
                     0,
                 )
                 .map_err(|()| "macOS could not create a scroll event")?;
+                event.set_flags(modifier_flags(&self.held_keys, None));
                 event.post(CGEventTapLocation::HID);
             }
             InputEvent::Key { usage, pressed } => {
@@ -170,17 +188,55 @@ impl InputInjector for MacOsInput {
         self.release_all()?;
         let clipboard = self.clipboard.get_or_insert(arboard::Clipboard::new()?);
         clipboard.set_text(text)?;
-        self.post_key(0xe3, true)?;
+        self.apply(InputEvent::Key {
+            usage: 0xe3,
+            pressed: true,
+        })?;
         let paste = self
-            .post_key(0x19, true)
-            .and_then(|()| self.post_key(0x19, false))
-            .and_then(|()| self.post_key(0xe3, false));
+            .apply(InputEvent::Key {
+                usage: 0x19,
+                pressed: true,
+            })
+            .and_then(|()| {
+                self.apply(InputEvent::Key {
+                    usage: 0x19,
+                    pressed: false,
+                })
+            })
+            .and_then(|()| {
+                self.apply(InputEvent::Key {
+                    usage: 0xe3,
+                    pressed: false,
+                })
+            });
         if paste.is_err() {
-            let _ = self.post_key(0x19, false);
-            let _ = self.post_key(0xe3, false);
+            let _ = self.release_all();
         }
         paste
     }
+}
+
+// Every injected event carries this session's state, including the state after
+// the current transition. Never inherit flags left by a previous injected event
+// or by someone using the physical keyboard on the host.
+fn modifier_flags(held: &HashSet<u16>, transition: Option<(u16, bool)>) -> CGEventFlags {
+    let down = |usage| {
+        transition
+            .filter(|(key, _)| *key == usage)
+            .map_or_else(|| held.contains(&usage), |(_, pressed)| pressed)
+    };
+    let mut flags = CGEventFlags::empty();
+    for (left, right, flag) in [
+        (0xe0, 0xe4, CGEventFlags::CGEventFlagControl),
+        (0xe1, 0xe5, CGEventFlags::CGEventFlagShift),
+        (0xe2, 0xe6, CGEventFlags::CGEventFlagAlternate),
+        (0xe3, 0xe7, CGEventFlags::CGEventFlagCommand),
+    ] {
+        if down(left) || down(right) {
+            flags.insert(flag);
+        }
+    }
+    flags
 }
 
 impl Drop for MacOsInput {
@@ -189,7 +245,7 @@ impl Drop for MacOsInput {
     }
 }
 
-fn hid_to_keycode(usage: u16) -> Option<u16> {
+pub(super) fn hid_to_keycode(usage: u16) -> Option<u16> {
     const LETTERS: [u16; 26] = [
         0x00, 0x0b, 0x08, 0x02, 0x0e, 0x03, 0x05, 0x04, 0x22, 0x26, 0x28, 0x25, 0x2e, 0x2d, 0x1f,
         0x23, 0x0c, 0x0f, 0x01, 0x11, 0x20, 0x09, 0x0d, 0x07, 0x10, 0x06,
@@ -254,6 +310,17 @@ mod tests {
 
     use super::{MacOsInput, hid_to_keycode};
     use crate::InputInjector;
+
+    #[test]
+    fn modifier_release_clears_flags_before_the_next_event() {
+        use core_graphics::event::CGEventFlags;
+        use std::collections::HashSet;
+        let held = HashSet::from([0xe1, 0xe3]);
+        let flags = super::modifier_flags(&held, Some((0xe1, false)));
+        assert!(!flags.contains(CGEventFlags::CGEventFlagShift));
+        assert!(flags.contains(CGEventFlags::CGEventFlagCommand));
+        assert!(super::modifier_flags(&HashSet::new(), None).is_empty());
+    }
 
     #[test]
     fn common_hid_usages_map_to_quartz_keycodes() {

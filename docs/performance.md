@@ -1,5 +1,58 @@
 # Performance observations
 
+## 2026-10-29: Mac host recovery and input verification
+
+The installed Mac mini host was unavailable despite `host-agent-status`
+reporting `enabled`. Its managed launch agent had attempted nearly 200,000
+starts and was failing with exit 78; launchd reported it could not find or
+execute the registered `BundleProgram`. The installed app itself executed its
+platform probe and passed signature verification. Opening that same app and
+unregistering/re-registering its agent restored service without replacing its
+binary. This proves a registration repair for this incident, not its underlying
+cause or durability across future OS updates.
+
+After repair, launchd restarted the host after SIGKILL, and an existing normal
+viewer resumed authenticated rendering in the same window. An H.264 180-frame
+run delivered 48.23 fps with 26.34 ms frame-interval p95. A subsequent 1,200-frame
+run delivered 40.08 fps with 37.17 ms p95 and 217.91 ms maximum interval;
+capture p95 was 0.03 ms, encode p95 17.21 ms, and decode p95 10.95 ms.
+These are uncontrolled live-desktop measurements, not a NoMachine comparison.
+
+The supervised process exposed a separate health-check defect: its command was
+`Contents/MacOS/ascry-host`, while the installed-host check expected an absolute
+command string. The check now queries the process executable through
+`proc_pidpath` and compares it with the canonical installed executable. A native
+regression test launches a real child with relative `argv[0]` and verifies its
+actual executable, including rejection of invalid process IDs.
+
+The pending macOS viewer and host input changes were then built and installed
+for a controlled trial. Updating the ad-hoc-signed host required the owner to
+remove and re-add its privacy permissions. The previous app is retained on the
+mini at `~/Repos/ascry/work/input-trial-20261029/Ascry Host.previous.app`.
+The updated host remains at `~/Applications/Ascry Host.app`; its agent was
+running and listening on port 4949 after the trial.
+
+Through the normal native viewer, Command-F opened Finder search, separate
+physical key presses produced `aB7`, and Escape plus Command-[ returned to the
+original folder. This verifies shortcut delivery, shifted typing, and modifier
+release for those cases. Two authenticated driver drag-and-return cycles moved
+the Finder window 160 remote pixels left and restored it. Decoded before/after
+images independently showed the window movement. Dragging used 60 movement
+steps over one second; delivery was 37.99 and 30.02 fps, with interval p95 of
+37.29 and 61.55 ms respectively.
+
+A native computer-use instantaneous drag remains unresolved. Temporary,
+bounded pointer tracing showed button-down, a single position jump, and
+button-up dequeued together; the window did not move. The trace was removed.
+The paced driver test proves the host's drag path, not the ordinary viewer's
+reliability for fast gestures. Further work should compare timed native gestures
+and host event consumption before adding delays or claiming mouse parity.
+
+Next acceptance work: repeated ordinary viewer dragging, rapid clicks and double
+clicks, held modifiers across focus loss and reconnect, and a controlled motion
+workload for end-to-end latency and pacing. Registration success alone must not
+stand in for a running, capturing, controllable host.
+
 These are dated observations from real hardware, not release targets. Repeat
 the documented commands after changes to capture, representation, transport,
 or rendering.

@@ -1,6 +1,6 @@
 #![allow(
     unsafe_code,
-    reason = "audited Objective-C boundary for Apple's SMAppService API"
+    reason = "audited macOS process inspection and Service Management boundaries"
 )]
 
 use std::error::Error;
@@ -16,6 +16,34 @@ use objc2_foundation::{NSError, NSString};
 
 #[link(name = "ServiceManagement", kind = "framework")]
 unsafe extern "C" {}
+
+#[link(name = "proc")]
+unsafe extern "C" {
+    fn proc_pidpath(pid: i32, buffer: *mut std::ffi::c_void, size: u32) -> i32;
+}
+
+/// Query the executable vnode, not argv[0], which launchd may make relative.
+pub fn process_executable(pid: u32) -> Result<std::path::PathBuf, Box<dyn Error>> {
+    use std::os::unix::ffi::OsStringExt as _;
+
+    let pid = i32::try_from(pid)?;
+    if pid <= 0 {
+        return Err("host process ID must be positive".into());
+    }
+    // PROC_PIDPATHINFO_MAXSIZE from the macOS SDK (4 * MAXPATHLEN).
+    let mut buffer = [0_u8; 4096];
+    // SAFETY: the writable buffer remains live for the synchronous call and
+    // its supplied size is exactly its allocation size.
+    let length = unsafe { proc_pidpath(pid, buffer.as_mut_ptr().cast(), 4096) };
+    if length <= 0 {
+        return Err(std::io::Error::last_os_error().into());
+    }
+    let length = usize::try_from(length)?;
+    let path = buffer
+        .get(..length)
+        .ok_or("invalid process executable length")?;
+    Ok(std::ffi::OsString::from_vec(path.to_vec()).into())
+}
 
 pub fn register() -> Result<(), Box<dyn Error>> {
     if !supports_managed_agent()? {
@@ -248,6 +276,22 @@ pub fn restart_application() -> Result<(), Box<dyn Error>> {
 mod tests {
     use super::render_legacy_agent;
     use std::path::Path;
+
+    #[test]
+    fn process_executable_ignores_a_relative_argv_zero() {
+        use std::os::unix::process::CommandExt as _;
+        let mut child = std::process::Command::new("/bin/sleep")
+            .arg0("Contents/MacOS/ascry-host")
+            .arg("30")
+            .spawn()
+            .unwrap();
+        let actual = super::process_executable(child.id());
+        let _ = child.kill();
+        let _ = child.wait();
+        assert_eq!(actual.unwrap(), Path::new("/bin/sleep"));
+        assert!(super::process_executable(0).is_err());
+        assert!(super::process_executable(u32::MAX).is_err());
+    }
 
     #[test]
     fn legacy_agent_quotes_its_executable_and_rejects_controls() {

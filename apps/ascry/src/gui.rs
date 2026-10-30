@@ -740,6 +740,14 @@ fn migrate_legacy_profile(root: &Path) -> Result<(), Box<dyn Error>> {
 }
 
 fn launch_connection(profile: &Path) -> Result<(), Box<dyn Error>> {
+    #[cfg(target_os = "macos")]
+    if std::env::current_exe()?
+        .ancestors()
+        .nth(3)
+        .is_some_and(|path| path.extension().is_some_and(|ext| ext == "app"))
+    {
+        return crate::stream::launch_viewer(profile);
+    }
     std::process::Command::new(std::env::current_exe()?)
         .arg("connect")
         .arg(profile)

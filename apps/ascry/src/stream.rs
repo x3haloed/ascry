@@ -21,6 +21,8 @@ use ascry_adaptation::{CadenceController, DeliverySample};
 use ascry_media::{AdaptiveQoiEncoder, H264Encoder, RawFrame};
 #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
 use ascry_media::{DecodedUpdate, H264Decoder, QoiDecoder};
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+use ascry_protocol::PointerButton;
 use ascry_protocol::{
     FrameHeader, MediaMode, MediaOffer, MediaSelection, MessageType, message_type,
     read_clipboard_text, read_disconnect, read_frame_request, read_input_event, read_media_offer,
@@ -28,13 +30,17 @@ use ascry_protocol::{
 };
 #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
 use ascry_protocol::{
-    FrameRequest, InputEvent, PointerButton, write_clipboard_text, write_disconnect,
-    write_frame_request, write_input_event,
+    FrameRequest, InputEvent, write_clipboard_text, write_disconnect, write_frame_request,
+    write_input_event,
 };
 use ascry_session::{SecureChannel, SecureSender, StaticIdentity};
 
 #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
 mod driver;
+#[cfg(target_os = "macos")]
+mod macos_input;
+#[cfg(target_os = "macos")]
+pub(crate) use macos_input::launch_viewer;
 #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
 mod viewer_transport;
 #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
@@ -1484,49 +1490,37 @@ pub fn view_reconnecting(
     }
 }
 
-#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
+#[cfg(any(target_os = "linux", target_os = "windows"))]
 type OrderedKeyQueue = Rc<RefCell<Vec<OrderedKeyEvent>>>;
+#[cfg(target_os = "macos")]
+type OrderedKeyQueue = Rc<RefCell<Vec<()>>>;
 
-#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
+#[cfg(any(target_os = "linux", target_os = "windows"))]
 enum OrderedKeyEvent {
     Key(minifb::Key, bool),
-    #[cfg(target_os = "macos")]
-    Character(u32),
 }
-
-#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
+#[cfg(any(target_os = "linux", target_os = "windows"))]
 struct OrderedKeyInput {
     events: OrderedKeyQueue,
 }
-
-#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
+#[cfg(any(target_os = "linux", target_os = "windows"))]
 impl minifb::InputCallback for OrderedKeyInput {
-    fn add_char(&mut self, unicode: u32) {
-        #[cfg(target_os = "macos")]
-        self.events
-            .borrow_mut()
-            .push(OrderedKeyEvent::Character(unicode));
-        #[cfg(not(target_os = "macos"))]
-        let _ = unicode;
-    }
-
+    fn add_char(&mut self, _unicode: u32) {}
     fn set_key_state(&mut self, key: minifb::Key, pressed: bool) {
-        #[cfg(target_os = "macos")]
-        if is_modifier_key(key) || is_printable_key(key) {
-            return;
-        }
         self.events
             .borrow_mut()
             .push(OrderedKeyEvent::Key(key, pressed));
     }
 }
-
 #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
 fn install_ordered_key_input(window: &mut minifb::Window) -> OrderedKeyQueue {
     let events = Rc::new(RefCell::new(Vec::new()));
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
     window.set_input_callback(Box::new(OrderedKeyInput {
         events: Rc::clone(&events),
     }));
+    #[cfg(target_os = "macos")]
+    let _ = window;
     events
 }
 
@@ -1887,13 +1881,20 @@ fn viewer_title(fps: f64, updates_per_second: f64, target_fps: u8, megabits: f64
 #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
 #[derive(Default)]
 struct ViewerInputState {
+    #[cfg(not(target_os = "macos"))]
     keys: std::collections::HashSet<minifb::Key>,
+    #[cfg(not(target_os = "macos"))]
     buttons: [bool; 3],
+    #[cfg(not(target_os = "macos"))]
     pointer: Option<(u16, u16)>,
+    #[cfg(not(target_os = "macos"))]
     paste_chord_active: bool,
+    #[cfg(not(target_os = "macos"))]
     was_active: bool,
     last_poll: Option<Instant>,
     maximum_poll_gap: Duration,
+    #[cfg(target_os = "macos")]
+    native: Option<macos_input::Input>,
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
@@ -1914,32 +1915,58 @@ impl ViewerInputState {
         ordered_keys: &OrderedKeyQueue,
     ) -> Result<(), Box<dyn Error>> {
         self.record_poll();
-        let active = window.is_active();
-        if active {
-            send_window_input(
-                sender,
-                window,
-                width,
-                height,
-                &mut self.keys,
-                &mut self.buttons,
-                &mut self.pointer,
-                &mut self.paste_chord_active,
-                ordered_keys,
-            )?;
-        } else {
-            if self.was_active {
+        #[cfg(target_os = "macos")]
+        {
+            let _ = (width, height);
+            if !self
+                .native
+                .as_ref()
+                .is_some_and(|input| input.matches(window))
+            {
                 send_input(sender, InputEvent::ReleaseAll)?;
-                self.keys.clear();
-                self.buttons.fill(false);
-                self.pointer = None;
-                self.paste_chord_active = false;
+                self.native = Some(macos_input::Input::new(window)?);
             }
+            self.native
+                .as_mut()
+                .expect("native monitor installed")
+                .poll(sender)?;
             ordered_keys.borrow_mut().clear();
+            Ok(())
         }
-        self.was_active = active;
-        Ok(())
+        #[cfg(not(target_os = "macos"))]
+        {
+            let active = viewer_is_active(window);
+            if active {
+                send_window_input(
+                    sender,
+                    window,
+                    width,
+                    height,
+                    &mut self.keys,
+                    &mut self.buttons,
+                    &mut self.pointer,
+                    &mut self.paste_chord_active,
+                    ordered_keys,
+                )?;
+            } else {
+                if self.was_active {
+                    send_input(sender, InputEvent::ReleaseAll)?;
+                    self.keys.clear();
+                    self.buttons.fill(false);
+                    self.pointer = None;
+                    self.paste_chord_active = false;
+                }
+                ordered_keys.borrow_mut().clear();
+            }
+            self.was_active = active;
+            Ok(())
+        }
     }
+}
+
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+fn viewer_is_active(window: &mut minifb::Window) -> bool {
+    window.is_active()
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
@@ -1986,7 +2013,7 @@ fn rgb_pixel(pixel: &[u8]) -> u32 {
     u32::from(pixel[0]) << 16 | u32::from(pixel[1]) << 8 | u32::from(pixel[2])
 }
 
-#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
+#[cfg(any(target_os = "linux", target_os = "windows"))]
 #[allow(
     clippy::too_many_arguments,
     clippy::too_many_lines,
@@ -2008,8 +2035,6 @@ fn send_window_input(
     use minifb::{MouseButton, MouseMode};
 
     let current_keys: HashSet<_> = window.get_keys().into_iter().collect();
-    #[cfg(target_os = "macos")]
-    let current_keys = keys_with_native_macos_modifiers(current_keys)?;
     let paste_pressed = paste_shortcut_pressed(&current_keys);
     if paste_pressed && !*paste_chord_active {
         send_input(channel, InputEvent::ReleaseAll)?;
@@ -2072,10 +2097,6 @@ fn send_window_input(
                     }
                 }
             }
-            #[cfg(target_os = "macos")]
-            OrderedKeyEvent::Character(unicode) => {
-                send_macos_character(channel, unicode, previous_keys)?;
-            }
         }
     }
     if let Some((x, y)) = window.get_mouse_pos(MouseMode::Discard) {
@@ -2129,7 +2150,7 @@ fn send_window_input(
     Ok(())
 }
 
-#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
+#[cfg(any(target_os = "linux", target_os = "windows"))]
 fn is_modifier_key(key: minifb::Key) -> bool {
     matches!(
         key,
@@ -2144,131 +2165,6 @@ fn is_modifier_key(key: minifb::Key) -> bool {
     )
 }
 
-#[cfg(target_os = "macos")]
-fn is_printable_key(key: minifb::Key) -> bool {
-    use minifb::Key;
-    matches!(
-        key,
-        Key::A
-            | Key::B
-            | Key::C
-            | Key::D
-            | Key::E
-            | Key::F
-            | Key::G
-            | Key::H
-            | Key::I
-            | Key::J
-            | Key::K
-            | Key::L
-            | Key::M
-            | Key::N
-            | Key::O
-            | Key::P
-            | Key::Q
-            | Key::R
-            | Key::S
-            | Key::T
-            | Key::U
-            | Key::V
-            | Key::W
-            | Key::X
-            | Key::Y
-            | Key::Z
-            | Key::Key0
-            | Key::Key1
-            | Key::Key2
-            | Key::Key3
-            | Key::Key4
-            | Key::Key5
-            | Key::Key6
-            | Key::Key7
-            | Key::Key8
-            | Key::Key9
-            | Key::Space
-            | Key::Minus
-            | Key::Equal
-            | Key::LeftBracket
-            | Key::RightBracket
-            | Key::Backslash
-            | Key::Semicolon
-            | Key::Apostrophe
-            | Key::Comma
-            | Key::Period
-            | Key::Slash
-    )
-}
-
-#[cfg(target_os = "macos")]
-fn send_macos_character(
-    channel: &mut impl MessageSender,
-    unicode: u32,
-    held_keys: &mut std::collections::HashSet<minifb::Key>,
-) -> Result<(), Box<dyn Error>> {
-    let byte = u8::try_from(unicode).map_err(|_| "Unicode text input is not implemented yet")?;
-    let (usage, needs_shift) = ascii_key(byte)?;
-    let shift_held = held_keys.contains(&minifb::Key::LeftShift);
-    if needs_shift && !shift_held {
-        send_input(
-            channel,
-            InputEvent::Key {
-                usage: 0xe1,
-                pressed: true,
-            },
-        )?;
-    }
-    send_input(
-        channel,
-        InputEvent::Key {
-            usage,
-            pressed: true,
-        },
-    )?;
-    send_input(
-        channel,
-        InputEvent::Key {
-            usage,
-            pressed: false,
-        },
-    )?;
-    if needs_shift && !shift_held {
-        send_input(
-            channel,
-            InputEvent::Key {
-                usage: 0xe1,
-                pressed: false,
-            },
-        )?;
-    }
-    Ok(())
-}
-
-#[cfg(target_os = "macos")]
-fn keys_with_native_macos_modifiers(
-    mut keys: std::collections::HashSet<minifb::Key>,
-) -> Result<std::collections::HashSet<minifb::Key>, Box<dyn Error>> {
-    use core_graphics::event::{CGEvent, CGEventFlags};
-    use core_graphics::event_source::{CGEventSource, CGEventSourceStateID};
-
-    keys.retain(|key| !is_modifier_key(*key));
-    let source = CGEventSource::new(CGEventSourceStateID::HIDSystemState)
-        .map_err(|()| "could not inspect local macOS modifier state")?;
-    let flags = CGEvent::new(source)
-        .map_err(|()| "could not inspect local macOS modifier state")?
-        .get_flags();
-    for (flag, key) in [
-        (CGEventFlags::CGEventFlagShift, minifb::Key::LeftShift),
-        (CGEventFlags::CGEventFlagControl, minifb::Key::LeftCtrl),
-        (CGEventFlags::CGEventFlagAlternate, minifb::Key::LeftAlt),
-        (CGEventFlags::CGEventFlagCommand, minifb::Key::LeftSuper),
-    ] {
-        if flags.contains(flag) {
-            keys.insert(key);
-        }
-    }
-    Ok(keys)
-}
-
 #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
 fn local_clipboard_text() -> Result<String, Box<dyn Error>> {
     let mut clipboard = arboard::Clipboard::new()?;
@@ -2279,7 +2175,7 @@ fn local_clipboard_text() -> Result<String, Box<dyn Error>> {
     Ok(text)
 }
 
-#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
+#[cfg(any(test, target_os = "linux", target_os = "windows"))]
 fn paste_shortcut_pressed(keys: &std::collections::HashSet<minifb::Key>) -> bool {
     keys.contains(&minifb::Key::V) && keys.iter().any(|key| paste_modifier(*key))
 }
@@ -2289,7 +2185,7 @@ fn paste_modifier(key: minifb::Key) -> bool {
     matches!(key, minifb::Key::LeftCtrl | minifb::Key::RightCtrl)
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(all(target_os = "macos", test))]
 fn paste_modifier(key: minifb::Key) -> bool {
     matches!(key, minifb::Key::LeftSuper | minifb::Key::RightSuper)
 }
@@ -2326,7 +2222,7 @@ fn normalize_pointer(position: f32, window_extent: usize, _frame_extent: u16) ->
     normalized.round() as u16
 }
 
-#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
+#[cfg(any(target_os = "linux", target_os = "windows"))]
 #[allow(
     clippy::cast_possible_truncation,
     reason = "the rounded wheel value is clamped to the i16 range before conversion"
@@ -2337,7 +2233,7 @@ fn scroll_steps(value: f32) -> i16 {
         .clamp(f32::from(i16::MIN), f32::from(i16::MAX)) as i16
 }
 
-#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
+#[cfg(any(target_os = "linux", target_os = "windows"))]
 #[allow(clippy::too_many_lines, reason = "explicit HID mapping is auditable")]
 fn key_to_hid_usage(key: minifb::Key) -> Option<u16> {
     use minifb::Key;
