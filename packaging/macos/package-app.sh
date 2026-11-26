@@ -6,11 +6,22 @@ output_directory="$repository_root/dist"
 bundle="$output_directory/Ascry.app"
 archive="$output_directory/Ascry-macos-universal.zip"
 host_bundle="$bundle/Contents/Resources/Ascry Host.app"
+codesign_identity=${ASCRY_CODESIGN_IDENTITY:--}
+codesign_keychain=${ASCRY_CODESIGN_KEYCHAIN:-}
+
+sign_bundle() {
+    if [ -n "$codesign_keychain" ]; then
+        codesign --force --keychain "$codesign_keychain" --sign "$codesign_identity" "$1"
+    else
+        codesign --force --sign "$codesign_identity" "$1"
+    fi
+}
 
 cd "$repository_root"
 cargo build --release --locked --bin ascry --target aarch64-apple-darwin
 cargo build --release --locked --bin ascry --target x86_64-apple-darwin
 
+rm -rf "$bundle"
 mkdir -p "$bundle/Contents/MacOS" "$host_bundle/Contents/MacOS" \
     "$host_bundle/Contents/Library/LaunchAgents"
 cp packaging/macos/Info.plist "$bundle/Contents/Info.plist"
@@ -25,8 +36,9 @@ chmod 755 "$bundle/Contents/MacOS/ascry"
 cp "$bundle/Contents/MacOS/ascry" "$host_bundle/Contents/MacOS/ascry-host"
 chmod 755 "$host_bundle/Contents/MacOS/ascry-host"
 
-codesign --force --deep --sign - "$host_bundle"
-codesign --force --deep --sign - "$bundle"
+sign_bundle "$host_bundle"
+sign_bundle "$bundle"
+codesign --verify --strict "$host_bundle"
 codesign --verify --deep --strict "$bundle"
 for architecture in arm64 x86_64; do
     lipo "$bundle/Contents/MacOS/ascry" -verify_arch "$architecture"

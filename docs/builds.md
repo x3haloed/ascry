@@ -33,6 +33,23 @@ The repository pins the Rust channel in `rust-toolchain.toml` and dependency
 resolution in `Cargo.lock`. Platform signing, notarization, installer creation,
 and long-term release retention remain alpha distribution work.
 
+## macOS local signing
+
+`packaging/macos/package-app.sh` defaults to ad-hoc signing (`-`), which pins
+each bundle's designated requirement to its per-build `cdhash` and causes macOS
+TCC permissions (Screen Recording and Accessibility) to reset after rebuilds.
+For iterative local development, pass a persistent signing identity from your
+Keychain (such as an `Apple Development` certificate) via
+`ASCRY_CODESIGN_IDENTITY` and optionally `ASCRY_CODESIGN_KEYCHAIN`:
+
+```sh
+ASCRY_CODESIGN_IDENTITY="<signing-identity-or-sha1>" packaging/macos/package-app.sh
+```
+
+Bundles are signed inside-out (`Ascry Host.app` before `Ascry.app`) so both
+bundles keep stable certificate-anchored designated requirements across
+rebuilds.
+
 ## Per-user client installation
 
 `ascry install-client CLIENT_CONFIG LAUNCHER_NAME` copies the running optimized
