@@ -17,19 +17,23 @@ use ascry_protocol::{
 use ascry_session::{SecureChannel, StaticIdentity};
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
-use winit::event::WindowEvent;
+use winit::event::{ElementState, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::window::{Window, WindowAttributes, WindowId};
 
 use super::driver::{self, Driver};
-use super::viewer_gpu::GpuPresenter;
+use super::viewer_gpu::{GpuPresenter, LensProjection, LensState};
 use super::viewer_input::ViewerInput;
+use super::viewer_sidebar::ViewerSidebar;
 use super::viewer_transport::{ViewerTransport, WakeCallback};
 use super::{
     DEFAULT_VIDEO_BITRATE_BPS, SESSION_IO_TIMEOUT, STATUS_SURFACE_HEIGHT, STATUS_SURFACE_WIDTH,
     apply_decoded_update, frame_request_depth, media_decoder, negotiate_media, send_disconnect,
     send_input, viewer_title,
 };
+
+const INTERACTIVE_WINDOW_WIDTH: f64 = 1280.0;
+const INTERACTIVE_WINDOW_HEIGHT: f64 = 760.0;
 
 enum ViewerWake {
     Connected {
@@ -168,6 +172,11 @@ struct ViewerApp {
     driver: Option<Driver>,
     window: Option<Arc<Window>>,
     presenter: Option<GpuPresenter>,
+    sidebar: Option<ViewerSidebar>,
+    lens: LensState,
+    last_cursor_px: Option<(f64, f64)>,
+    window_focused: bool,
+    last_edge_push_tick: Option<Instant>,
     phase: SessionPhase,
     attempt_id: u64,
     outage_started: Option<Instant>,
@@ -182,6 +191,52 @@ impl ViewerApp {
         } else {
             "Ascry — connecting"
         }
+    }
+
+    fn initial_window_size(&self) -> LogicalSize<f64> {
+        if self.driver.is_some() {
+            LogicalSize::new(
+                f64::from(STATUS_SURFACE_WIDTH),
+                f64::from(STATUS_SURFACE_HEIGHT),
+            )
+        } else {
+            LogicalSize::new(INTERACTIVE_WINDOW_WIDTH, INTERACTIVE_WINDOW_HEIGHT)
+        }
+    }
+
+    fn canvas_size_px(&self) -> (u32, u32) {
+        let Some(presenter) = self.presenter.as_ref() else {
+            return (0, 0);
+        };
+        let (surface_w, surface_h) = presenter.surface_size();
+        let sidebar_w = if self.sidebar.is_some() {
+            let scale = self.window.as_ref().map_or(1.0, |w| w.scale_factor());
+            ViewerSidebar::width_px(surface_w, scale)
+        } else {
+            0
+        };
+        (surface_w.saturating_sub(sidebar_w), surface_h)
+    }
+
+    fn current_projection(&self) -> LensProjection {
+        let (canvas_w, canvas_h) = self.canvas_size_px();
+        let (frame_w, frame_h) = self
+            .presenter
+            .as_ref()
+            .and_then(GpuPresenter::frame_size)
+            .unwrap_or((1, 1));
+        let scale_factor = self.window.as_ref().map_or(1.0, |w| w.scale_factor());
+        self.lens
+            .project(canvas_w, canvas_h, frame_w, frame_h, scale_factor)
+    }
+
+    fn pointer_in_sidebar(&self) -> bool {
+        if self.sidebar.is_none() {
+            return false;
+        }
+        let (canvas_w, _) = self.canvas_size_px();
+        self.last_cursor_px
+            .is_some_and(|(x, _)| x >= f64::from(canvas_w))
     }
 
     fn is_viewer_visible(&self) -> bool {
@@ -469,6 +524,150 @@ impl ViewerApp {
         }
         Ok(true)
     }
+
+    fn step_edge_push(&mut self, event_loop: &ActiveEventLoop) -> bool {
+        let can_push = self.driver.is_none()
+            && self.window_focused
+            && self.is_viewer_visible()
+            && !self
+                .sidebar
+                .as_ref()
+                .is_some_and(ViewerSidebar::is_dragging);
+        let Some(cursor_px) = self.last_cursor_px.filter(|_| can_push) else {
+            self.last_edge_push_tick = None;
+            return false;
+        };
+        let projection = self.current_projection();
+        let scale = self.window.as_ref().map_or(1.0, |w| w.scale_factor());
+        let velocity = self.lens.edge_push_velocity(cursor_px, projection, scale);
+        if velocity == (0.0, 0.0) {
+            self.last_edge_push_tick = None;
+            return false;
+        }
+        let now = Instant::now();
+        let dt = self
+            .last_edge_push_tick
+            .replace(now)
+            .map_or(0.0, |previous| now.duration_since(previous).as_secs_f64());
+        if self.lens.step_edge_push(velocity, dt, projection.uv) {
+            if let Some(window) = self.window.as_ref() {
+                window.request_redraw();
+            }
+            let updated_projection = self.current_projection();
+            if let SessionPhase::Active(session) = &mut self.phase
+                && session.frame_size.is_some()
+                && let Err(error) = session.input.sync_pointer(
+                    cursor_px,
+                    &mut session.transport.sender,
+                    updated_projection,
+                )
+            {
+                let established = session.established;
+                self.handle_session_error(event_loop, established, error);
+                return false;
+            }
+        }
+        true
+    }
+
+    fn handle_remote_input_event(
+        &mut self,
+        event_loop: &ActiveEventLoop,
+        event: &WindowEvent,
+        is_pointer_event: bool,
+    ) {
+        if self.driver.is_some() {
+            return;
+        }
+        let sidebar_owns_pointer = is_pointer_event
+            && (self.pointer_in_sidebar()
+                || self
+                    .sidebar
+                    .as_ref()
+                    .is_some_and(ViewerSidebar::is_dragging));
+        if sidebar_owns_pointer {
+            if matches!(
+                event,
+                WindowEvent::MouseInput {
+                    state: ElementState::Pressed,
+                    ..
+                }
+            ) && let SessionPhase::Active(session) = &mut self.phase
+                && session.input.has_held_modifiers()
+            {
+                let _ = session.input.reset(&mut session.transport.sender);
+            }
+            return;
+        }
+
+        let projection = self.current_projection();
+        let SessionPhase::Active(session) = &mut self.phase else {
+            return;
+        };
+        session.record_poll();
+        if session.frame_size.is_none() && !matches!(event, WindowEvent::Focused(false)) {
+            return;
+        }
+        if let Err(error) =
+            session
+                .input
+                .handle_window_event(event, &mut session.transport.sender, projection)
+        {
+            let established = session.established;
+            self.handle_session_error(event_loop, established, error);
+        }
+    }
+
+    fn render_frame(&mut self, event_loop: &ActiveEventLoop) {
+        let initial_projection = self.current_projection();
+        let surface_size = self
+            .presenter
+            .as_ref()
+            .map_or((0, 0), GpuPresenter::surface_size);
+        let frame_size = self.presenter.as_ref().and_then(GpuPresenter::frame_size);
+
+        let sidebar_frame =
+            if let (Some(window), Some(sidebar)) = (self.window.as_ref(), self.sidebar.as_mut()) {
+                Some(sidebar.prepare(
+                    window,
+                    surface_size,
+                    frame_size,
+                    &mut self.lens,
+                    initial_projection,
+                ))
+            } else {
+                None
+            };
+
+        // Recompute projection immediately if the minimap or zoom slider moved so the
+        // left canvas updates on the exact same frame with zero lag.
+        let projection = if sidebar_frame
+            .as_ref()
+            .is_some_and(|frame| frame.lens_changed)
+        {
+            self.current_projection()
+        } else {
+            initial_projection
+        };
+        let needs_followup_repaint = sidebar_frame
+            .as_ref()
+            .is_some_and(|frame| frame.lens_changed);
+
+        if let Some(presenter) = self.presenter.as_mut() {
+            let overlay = sidebar_frame
+                .as_ref()
+                .map(super::viewer_sidebar::SidebarFrame::as_overlay);
+            if let Err(error) = presenter.render(projection, overlay.as_ref()) {
+                self.exit_with_error(event_loop, error);
+                return;
+            }
+        }
+        if needs_followup_repaint {
+            if let Some(window) = self.window.as_ref() {
+                window.request_redraw();
+            }
+        }
+    }
 }
 
 impl ApplicationHandler<ViewerWake> for ViewerApp {
@@ -478,10 +677,7 @@ impl ApplicationHandler<ViewerWake> for ViewerApp {
         }
         let attributes = WindowAttributes::default()
             .with_title(self.initial_title())
-            .with_inner_size(LogicalSize::new(
-                f64::from(STATUS_SURFACE_WIDTH),
-                f64::from(STATUS_SURFACE_HEIGHT),
-            ))
+            .with_inner_size(self.initial_window_size())
             .with_resizable(true);
         let window = match event_loop.create_window(attributes) {
             Ok(window) => Arc::new(window),
@@ -498,9 +694,11 @@ impl ApplicationHandler<ViewerWake> for ViewerApp {
                 return;
             }
         };
+        let sidebar = self.driver.is_none().then(|| ViewerSidebar::new(&window));
         window.request_redraw();
         self.window = Some(window);
         self.presenter = Some(presenter);
+        self.sidebar = sidebar;
         self.spawn_connector();
     }
 
@@ -546,6 +744,41 @@ impl ApplicationHandler<ViewerWake> for ViewerApp {
         _window_id: WindowId,
         event: WindowEvent,
     ) {
+        if let WindowEvent::CursorMoved { position, .. } = &event {
+            self.last_cursor_px = Some((position.x, position.y));
+        } else if matches!(&event, WindowEvent::CursorLeft { .. }) {
+            self.last_cursor_px = None;
+            self.last_edge_push_tick = None;
+        } else if let WindowEvent::Focused(focused) = &event {
+            self.window_focused = *focused;
+            if !focused {
+                self.last_edge_push_tick = None;
+            }
+        }
+
+        // Feed pointer, focus, resize, and scale events to the sidebar egui state.
+        // Keyboard events are kept out of egui so typing and shortcuts always reach the host.
+        let is_pointer_event = matches!(
+            &event,
+            WindowEvent::CursorMoved { .. }
+                | WindowEvent::CursorLeft { .. }
+                | WindowEvent::MouseInput { .. }
+                | WindowEvent::MouseWheel { .. }
+        );
+        let forward_to_sidebar = is_pointer_event
+            || matches!(
+                &event,
+                WindowEvent::Focused(_)
+                    | WindowEvent::Resized(_)
+                    | WindowEvent::ScaleFactorChanged { .. }
+            );
+        if forward_to_sidebar
+            && let (Some(window), Some(sidebar)) = (self.window.as_ref(), self.sidebar.as_mut())
+            && sidebar.on_window_event(window, &event)
+        {
+            window.request_redraw();
+        }
+
         match event {
             WindowEvent::CloseRequested => {
                 self.exit_cleanly(event_loop);
@@ -572,37 +805,10 @@ impl ApplicationHandler<ViewerWake> for ViewerApp {
                 self.pump_active_session(event_loop);
             }
             WindowEvent::RedrawRequested => {
-                if let Some(presenter) = self.presenter.as_mut() {
-                    if let Err(error) = presenter.render() {
-                        self.exit_with_error(event_loop, error);
-                    }
-                }
+                self.render_frame(event_loop);
             }
             other => {
-                if self.driver.is_some() {
-                    return;
-                }
-                let Some(presenter) = self.presenter.as_ref() else {
-                    return;
-                };
-                let viewport = presenter.viewport();
-                let surface_size = presenter.surface_size();
-                let SessionPhase::Active(session) = &mut self.phase else {
-                    return;
-                };
-                session.record_poll();
-                if session.frame_size.is_none() && !matches!(other, WindowEvent::Focused(false)) {
-                    return;
-                }
-                if let Err(error) = session.input.handle_window_event(
-                    &other,
-                    &mut session.transport.sender,
-                    viewport,
-                    surface_size,
-                ) {
-                    let established = session.established;
-                    self.handle_session_error(event_loop, established, error);
-                }
+                self.handle_remote_input_event(event_loop, &other, is_pointer_event);
             }
         }
     }
@@ -623,9 +829,13 @@ impl ApplicationHandler<ViewerWake> for ViewerApp {
             }
             SessionPhase::Active(_) => {
                 self.pump_active_session(event_loop);
+                let edge_pushing = self.step_edge_push(event_loop);
                 if let SessionPhase::Active(session) = &self.phase {
                     let next_control = session.last_control + Duration::from_secs(5);
                     let mut deadline = next_control;
+                    if edge_pushing {
+                        deadline = deadline.min(Instant::now() + Duration::from_millis(16));
+                    }
                     if self
                         .driver
                         .as_ref()
@@ -693,6 +903,11 @@ pub(super) fn run_viewer(
         driver,
         window: None,
         presenter: None,
+        sidebar: None,
+        lens: LensState::default(),
+        last_cursor_px: None,
+        window_focused: true,
+        last_edge_push_tick: None,
         phase: SessionPhase::Connecting,
         attempt_id: 0,
         outage_started: None,

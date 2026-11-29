@@ -41,6 +41,8 @@ mod viewer_gpu;
 #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
 mod viewer_input;
 #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
+mod viewer_sidebar;
+#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
 mod viewer_transport;
 #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
 use viewer_transport::MessageSender;

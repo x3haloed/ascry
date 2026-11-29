@@ -7,7 +7,7 @@ use ascry_protocol::{InputEvent, PointerButton, write_clipboard_text};
 use winit::event::{ElementState, KeyEvent, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::keyboard::{KeyCode, ModifiersState, PhysicalKey};
 
-use super::viewer_gpu::ViewportRect;
+use super::viewer_gpu::LensProjection;
 use super::{MessageSender, local_clipboard_text, send_input};
 
 #[derive(Default)]
@@ -34,12 +34,37 @@ impl ViewerInput {
         self.wheel_vertical = WheelAxis::default();
     }
 
+    pub fn has_held_modifiers(&self) -> bool {
+        !self.held_modifiers.is_empty()
+    }
+
+    pub fn sync_pointer(
+        &mut self,
+        cursor_px: (f64, f64),
+        sender: &mut impl MessageSender,
+        projection: LensProjection,
+    ) -> Result<(), Box<dyn Error>> {
+        let Some(pointer) = projection.map_pointer(cursor_px.0, cursor_px.1) else {
+            return Ok(());
+        };
+        if self.pointer != Some(pointer) {
+            send_input(
+                sender,
+                InputEvent::PointerMove {
+                    x: pointer.0,
+                    y: pointer.1,
+                },
+            )?;
+            self.pointer = Some(pointer);
+        }
+        Ok(())
+    }
+
     pub fn handle_window_event(
         &mut self,
         event: &WindowEvent,
         sender: &mut impl MessageSender,
-        viewport: ViewportRect,
-        surface_size: (u32, u32),
+        projection: LensProjection,
     ) -> Result<(), Box<dyn Error>> {
         match event {
             WindowEvent::Focused(false) => {
@@ -54,8 +79,9 @@ impl ViewerInput {
                 self.handle_key(key_event, sender)?;
             }
             WindowEvent::CursorMoved { position, .. } => {
-                let pointer =
-                    viewport.map_pointer(position.x, position.y, surface_size.0, surface_size.1);
+                let Some(pointer) = projection.map_pointer(position.x, position.y) else {
+                    return Ok(());
+                };
                 if self.pointer != Some(pointer) {
                     send_input(
                         sender,
