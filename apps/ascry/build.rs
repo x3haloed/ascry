@@ -20,13 +20,7 @@ fn main() {
         .flag("-mmacosx-version-min=12.0")
         .compile("ascry_viewer_input");
     println!("cargo:rustc-link-lib=framework=Cocoa");
-    for framework in [
-        "VideoToolbox",
-        "CoreMedia",
-        "CoreFoundation",
-        "CoreVideo",
-        "MetalKit",
-    ] {
+    for framework in ["VideoToolbox", "CoreMedia", "CoreFoundation", "CoreVideo"] {
         println!("cargo:rustc-link-lib=framework={framework}");
     }
 }

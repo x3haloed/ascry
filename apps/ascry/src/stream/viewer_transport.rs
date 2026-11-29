@@ -1,11 +1,17 @@
 //! Keep blocking, ordered video reads off the desktop event loop.
 
 use std::net::TcpStream;
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::sync::Arc;
+#[cfg(test)]
+use std::sync::mpsc::RecvTimeoutError;
+use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::thread::{self, JoinHandle};
+#[cfg(test)]
 use std::time::Duration;
 
 use ascry_session::{SecureChannel, SecureSender, SessionError};
+
+pub(super) type WakeCallback = Arc<dyn Fn() + Send + Sync>;
 
 pub(super) trait MessageSender {
     fn send(&mut self, message: &[u8]) -> Result<(), SessionError>;
@@ -30,7 +36,15 @@ pub(super) struct ViewerTransport {
 }
 
 impl ViewerTransport {
+    #[cfg(test)]
     pub fn new(channel: SecureChannel<TcpStream>) -> Result<Self, SessionError> {
+        Self::with_wake(channel, None)
+    }
+
+    pub fn with_wake(
+        channel: SecureChannel<TcpStream>,
+        wake: Option<WakeCallback>,
+    ) -> Result<Self, SessionError> {
         let (sender, mut receiver) = channel.split()?;
         // Preserve every incremental update, with bounded memory and backpressure.
         let (deliver, frames) = mpsc::sync_channel(2);
@@ -39,9 +53,10 @@ impl ViewerTransport {
                 let result = receiver.receive();
                 let failed = result.is_err();
                 let delivered = deliver.send(result).is_ok();
-                #[cfg(target_os = "macos")]
                 if delivered {
-                    super::macos_input::wake();
+                    if let Some(wake) = &wake {
+                        wake();
+                    }
                 }
                 if !delivered || failed {
                     break;
@@ -55,6 +70,22 @@ impl ViewerTransport {
         })
     }
 
+    pub fn try_receive(&self) -> Result<Option<Vec<u8>>, SessionError> {
+        match self
+            .frames
+            .as_ref()
+            .expect("live frame receiver")
+            .try_recv()
+        {
+            Ok(result) => result.map(Some),
+            Err(TryRecvError::Empty) => Ok(None),
+            Err(TryRecvError::Disconnected) => {
+                Err(SessionError::InvalidRecord("video receiver stopped"))
+            }
+        }
+    }
+
+    #[cfg(test)]
     pub fn receive(&self, timeout: Duration) -> Result<Option<Vec<u8>>, SessionError> {
         match self
             .frames

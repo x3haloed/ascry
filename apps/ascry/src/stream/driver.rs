@@ -12,7 +12,9 @@ use ascry_protocol::{FrameHeader, InputEvent, PointerButton, write_clipboard_tex
 use serde::Deserialize;
 use serde_json::json;
 
+use super::viewer_transport::WakeCallback;
 use super::{MessageSender, normalize_pointer, send_input};
+use winit::window::Window;
 
 /// Viewer processing timings; submission excludes physical display scanout.
 #[derive(Clone, Copy)]
@@ -125,7 +127,10 @@ pub(super) struct Driver {
 }
 
 impl Driver {
-    pub fn start(directory: &Path) -> Result<Self, Box<dyn Error>> {
+    pub fn start_with_wake(
+        directory: &Path,
+        wake: Option<WakeCallback>,
+    ) -> Result<Self, Box<dyn Error>> {
         let mut builder = fs::DirBuilder::new();
         #[cfg(unix)]
         {
@@ -155,8 +160,9 @@ impl Driver {
                         if sender.send(parsed).is_err() {
                             break;
                         }
-                        #[cfg(target_os = "macos")]
-                        super::macos_input::wake();
+                        if let Some(wake) = &wake {
+                            wake();
+                        }
                     }
                     Err(e) => {
                         let _ = sender.send(Err(e.to_string()));
@@ -165,8 +171,9 @@ impl Driver {
                 }
             }
             drop(sender);
-            #[cfg(target_os = "macos")]
-            super::macos_input::wake();
+            if let Some(wake) = &wake {
+                wake();
+            }
         });
         Ok(Self {
             commands,
@@ -181,33 +188,37 @@ impl Driver {
         })
     }
 
+    pub const fn has_pending_window_transition(&self) -> bool {
+        self.pending_window.is_some()
+    }
+
     fn begin_window_transition(
         &mut self,
-        window: Option<&minifb::Window>,
+        window: Option<&Window>,
         id: u64,
         minimized: bool,
     ) -> Result<(), Box<dyn Error>> {
         #[cfg(target_os = "macos")]
         {
-            super::macos_input::set_minimized(window.ok_or("no viewer window")?, minimized)?;
+            window.ok_or("no viewer window")?.set_minimized(minimized);
             self.pending_window = Some((id, minimized, Instant::now()));
             Ok(())
         }
         #[cfg(not(target_os = "macos"))]
         {
-            let _ = (window, minimized);
+            let _ = (window, id, minimized);
             Err("native window automation is currently macOS-only".into())
         }
     }
 
-    fn poll_window_transition(
-        &mut self,
-        window: Option<&minifb::Window>,
-    ) -> Result<bool, Box<dyn Error>> {
+    fn poll_window_transition(&mut self, window: Option<&Window>) -> Result<bool, Box<dyn Error>> {
         if let Some((id, wanted, started)) = self.pending_window {
             #[cfg(target_os = "macos")]
             {
-                let actual = super::macos_input::is_minimized(window.ok_or("no viewer window")?);
+                let actual = window
+                    .ok_or("no viewer window")?
+                    .is_minimized()
+                    .unwrap_or(false);
                 if actual == wanted {
                     self.emit(json!({"event":"window_state", "id":id, "minimized":actual}))?;
                     self.pending_window = None;
@@ -280,7 +291,7 @@ impl Driver {
         sender: &mut impl MessageSender,
         size: Option<(u16, u16)>,
         requested: u64,
-        window: Option<&minifb::Window>,
+        window: Option<&Window>,
     ) -> Result<bool, Box<dyn Error>> {
         if !self.poll_window_transition(window)? {
             return Ok(true);

@@ -14,25 +14,18 @@ use std::time::{Duration, Instant};
 use std::{fs::OpenOptions, path::Path};
 
 #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
-use std::{cell::RefCell, rc::Rc};
-
-#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
 use ascry_adaptation::{CadenceController, DeliverySample};
 use ascry_media::{AdaptiveQoiEncoder, H264Encoder, RawFrame};
 #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
 use ascry_media::{DecodedUpdate, H264Decoder, QoiDecoder};
-#[cfg(any(target_os = "linux", target_os = "windows"))]
-use ascry_protocol::PointerButton;
 use ascry_protocol::{
-    FrameHeader, MediaMode, MediaOffer, MediaSelection, MessageType, message_type,
+    FrameHeader, FrameRequest, MediaMode, MediaOffer, MediaSelection, MessageType, message_type,
     read_clipboard_text, read_disconnect, read_frame_request, read_input_event, read_media_offer,
-    read_media_selection, write_media_offer, write_media_selection,
+    read_media_selection, write_clipboard_text, write_frame_request, write_media_offer,
+    write_media_selection,
 };
 #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
-use ascry_protocol::{
-    FrameRequest, InputEvent, write_clipboard_text, write_disconnect, write_frame_request,
-    write_input_event,
-};
+use ascry_protocol::{InputEvent, write_disconnect, write_input_event};
 use ascry_session::{SecureChannel, SecureSender, StaticIdentity};
 
 #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
@@ -42,22 +35,22 @@ mod macos_input;
 #[cfg(target_os = "macos")]
 pub(crate) use macos_input::launch_viewer;
 #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
+mod viewer_app;
+#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
+mod viewer_gpu;
+#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
+mod viewer_input;
+#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
 mod viewer_transport;
 #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
-use viewer_transport::{MessageSender, ViewerTransport};
+use viewer_transport::MessageSender;
 
 #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
 const SESSION_IO_TIMEOUT: Duration = Duration::from_secs(15);
 #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
-const STATUS_SURFACE_WIDTH: usize = 960;
+const STATUS_SURFACE_WIDTH: u32 = 960;
 #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
-const STATUS_SURFACE_HEIGHT: usize = 540;
-#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
-const MATCH_HOST_ASPECT_MENU_ID: usize = 1;
-// The native renderer can retain its last buffer between event-loop turns.
-// A permanent one-pixel status surface avoids borrowing a temporary allocation.
-#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
-static VIEWER_STATUS_PIXEL: [u32; 1] = [0x10_10_18];
+const STATUS_SURFACE_HEIGHT: u32 = 540;
 const DEFAULT_VIDEO_BITRATE_BPS: u32 = 20_000_000;
 const DEFAULT_VIDEO_BITRATE_KBPS: u32 = DEFAULT_VIDEO_BITRATE_BPS / 1_000;
 
@@ -1576,26 +1569,12 @@ fn media_decoder(mode: MediaMode) -> Result<Box<dyn ascry_media::VideoDecoder>, 
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
-#[allow(
-    clippy::too_many_lines,
-    reason = "viewer loop remains cohesive until the alpha UI state is extracted"
-)]
 pub fn view(
     address: &str,
     identity: &StaticIdentity,
     expected_host: &[u8; 32],
 ) -> Result<(), Box<dyn Error>> {
-    let mut window = Some(open_viewer_window("Ascry — connecting")?);
-    let ordered_keys = install_ordered_key_input(window.as_mut().expect("viewer window exists"));
-    view_attempt(
-        address,
-        identity,
-        expected_host,
-        &mut window,
-        &ordered_keys,
-        &mut || {},
-        &mut None,
-    )
+    viewer_app::run_viewer(address, identity, expected_host, Duration::ZERO, None)
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
@@ -1605,18 +1584,13 @@ pub fn drive(
     expected_host: &[u8; 32],
     output_directory: &Path,
 ) -> Result<(), Box<dyn Error>> {
-    let mut driver = Some(driver::Driver::start(output_directory)?);
-    let mut window = Some(open_viewer_window("Ascry — automation — connecting")?);
-    let ordered_keys = install_ordered_key_input(window.as_mut().expect("viewer window exists"));
     // Automation fails closed on interruption; it never replays a stale gesture.
-    view_attempt(
+    viewer_app::run_viewer(
         address,
         identity,
         expected_host,
-        &mut window,
-        &ordered_keys,
-        &mut || {},
-        &mut driver,
+        Duration::ZERO,
+        Some(output_directory),
     )
 }
 
@@ -1627,506 +1601,7 @@ pub fn view_reconnecting(
     expected_host: &[u8; 32],
     reconnect_for: Duration,
 ) -> Result<(), Box<dyn Error>> {
-    let mut outage_started = None;
-    let mut window = Some(open_viewer_window("Ascry — connecting")?);
-    let ordered_keys = install_ordered_key_input(window.as_mut().expect("viewer window exists"));
-    loop {
-        let mut established = false;
-        match view_attempt(
-            address,
-            identity,
-            expected_host,
-            &mut window,
-            &ordered_keys,
-            &mut || established = true,
-            &mut None,
-        ) {
-            Ok(()) => return Ok(()),
-            Err(error) if reconnect_for.is_zero() => return Err(error),
-            Err(error) => {
-                if let Some(window) = window.as_mut() {
-                    // Replace the departed session's native buffer pointer before
-                    // pumping more desktop events during reconnection.
-                    window.update_with_buffer(&VIEWER_STATUS_PIXEL, 1, 1)?;
-                }
-                if established || outage_started.is_none() {
-                    outage_started = Some(Instant::now());
-                }
-                let elapsed = outage_started
-                    .expect("outage start was set above")
-                    .elapsed();
-                if elapsed >= reconnect_for {
-                    return Err(format!(
-                        "connection did not recover within {} seconds; last error: {error}",
-                        reconnect_for.as_secs()
-                    )
-                    .into());
-                }
-                let remaining = reconnect_for.saturating_sub(elapsed);
-                eprintln!(
-                    "connection interrupted: {error}; retrying for up to {} more seconds",
-                    remaining.as_secs()
-                );
-                if !wait_before_reconnect(&mut window, remaining) {
-                    return Ok(());
-                }
-            }
-        }
-    }
-}
-
-#[cfg(any(target_os = "linux", target_os = "windows"))]
-type OrderedKeyQueue = Rc<RefCell<Vec<OrderedKeyEvent>>>;
-#[cfg(target_os = "macos")]
-type OrderedKeyQueue = Rc<RefCell<Vec<()>>>;
-
-#[cfg(any(target_os = "linux", target_os = "windows"))]
-enum OrderedKeyEvent {
-    Key(minifb::Key, bool),
-}
-#[cfg(any(target_os = "linux", target_os = "windows"))]
-struct OrderedKeyInput {
-    events: OrderedKeyQueue,
-}
-#[cfg(any(target_os = "linux", target_os = "windows"))]
-impl minifb::InputCallback for OrderedKeyInput {
-    fn add_char(&mut self, _unicode: u32) {}
-    fn set_key_state(&mut self, key: minifb::Key, pressed: bool) {
-        self.events
-            .borrow_mut()
-            .push(OrderedKeyEvent::Key(key, pressed));
-    }
-}
-#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
-fn install_ordered_key_input(window: &mut minifb::Window) -> OrderedKeyQueue {
-    let events = Rc::new(RefCell::new(Vec::new()));
-    #[cfg(any(target_os = "linux", target_os = "windows"))]
-    window.set_input_callback(Box::new(OrderedKeyInput {
-        events: Rc::clone(&events),
-    }));
-    #[cfg(target_os = "macos")]
-    let _ = window;
-    events
-}
-
-#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
-fn open_viewer_window(title: &str) -> Result<minifb::Window, Box<dyn Error>> {
-    let mut window =
-        open_sized_viewer_window(title, STATUS_SURFACE_WIDTH, STATUS_SURFACE_HEIGHT, true)?;
-    window.update_with_buffer(&VIEWER_STATUS_PIXEL, 1, 1)?;
-    Ok(window)
-}
-
-#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
-fn open_sized_viewer_window(
-    title: &str,
-    width: usize,
-    height: usize,
-    install_menu: bool,
-) -> Result<minifb::Window, Box<dyn Error>> {
-    let mut window = minifb::Window::new(
-        title,
-        width,
-        height,
-        minifb::WindowOptions {
-            resize: true,
-            ..minifb::WindowOptions::default()
-        },
-    )?;
-    window.set_target_fps(0);
-    #[cfg(target_os = "macos")]
-    macos_input::prepare_window(&window);
-    if install_menu {
-        let mut display_menu = minifb::Menu::new("Display")?;
-        display_menu
-            .add_item("Match Host Aspect Ratio", MATCH_HOST_ASPECT_MENU_ID)
-            .build();
-        window.add_menu(&display_menu);
-    }
-    Ok(window)
-}
-
-#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
-fn closest_matching_aspect_size(
-    window_width: usize,
-    window_height: usize,
-    frame_width: usize,
-    frame_height: usize,
-) -> (usize, usize) {
-    let height_for_width = window_width
-        .saturating_mul(frame_height)
-        .saturating_add(frame_width / 2)
-        .checked_div(frame_width)
-        .unwrap_or(window_height)
-        .max(1);
-    let width_for_height = window_height
-        .saturating_mul(frame_width)
-        .saturating_add(frame_height / 2)
-        .checked_div(frame_height)
-        .unwrap_or(window_width)
-        .max(1);
-    if height_for_width.abs_diff(window_height) <= width_for_height.abs_diff(window_width) {
-        (window_width, height_for_width)
-    } else {
-        (width_for_height, window_height)
-    }
-}
-
-#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
-fn wait_before_reconnect(window: &mut Option<minifb::Window>, remaining: Duration) -> bool {
-    let delay = Duration::from_secs(1).min(remaining);
-    let deadline = Instant::now() + delay;
-    if let Some(window) = window {
-        window.set_title(&format!(
-            "Ascry — reconnecting ({}s remaining)",
-            remaining.as_secs()
-        ));
-        while Instant::now() < deadline {
-            window.update();
-            if !window.is_open() {
-                return false;
-            }
-            std::thread::sleep(
-                Duration::from_millis(16).min(deadline.saturating_duration_since(Instant::now())),
-            );
-        }
-    } else {
-        std::thread::sleep(delay);
-    }
-    true
-}
-
-#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
-#[allow(
-    clippy::too_many_lines,
-    reason = "viewer loop remains cohesive until the alpha UI state is extracted"
-)]
-fn view_attempt(
-    address: &str,
-    identity: &StaticIdentity,
-    expected_host: &[u8; 32],
-    window: &mut Option<minifb::Window>,
-    ordered_keys: &OrderedKeyQueue,
-    ready: &mut dyn FnMut(),
-    driver: &mut Option<driver::Driver>,
-) -> Result<(), Box<dyn Error>> {
-    use std::collections::VecDeque;
-
-    let stream = crate::network::connect(address)?;
-    stream.set_nodelay(true)?;
-    stream.set_read_timeout(Some(SESSION_IO_TIMEOUT))?;
-    stream.set_write_timeout(Some(SESSION_IO_TIMEOUT))?;
-    let mut channel = SecureChannel::connect(stream, identity)?;
-    channel.require_remote(expected_host)?;
-    let selection = negotiate_media(&mut channel, 60)?;
-    let mut current_title = String::from("Ascry — connected — waiting for desktop");
-    if let Some(window) = window.as_mut() {
-        window.set_title(&current_title);
-    }
-    let mut frame_request = Vec::new();
-    let mut cadence = if selection.mode == MediaMode::H264 {
-        CadenceController::new(selection.maximum_fps)
-    } else {
-        CadenceController::with_bitrate(
-            selection.maximum_fps,
-            DEFAULT_VIDEO_BITRATE_BPS,
-            DEFAULT_VIDEO_BITRATE_BPS,
-        )
-    };
-    let mut display_pixels = Vec::new();
-    let mut interval_started = Instant::now();
-    let mut interval_frames = 0_u32;
-    let mut interval_updates = 0_u32;
-    let mut interval_megabits = 0.0;
-    let mut input_state = ViewerInputState::default();
-    let mut frame_size = None;
-    let mut requested_frames = 0_u64;
-    let mut received_frames = 0_u64;
-    let mut match_host_aspect = false;
-    let mut decoder = media_decoder(selection.mode)?;
-    // macOS idle trials support on-demand drawing. The override is for controlled
-    // comparisons only; Linux/Windows presentation remains untuned.
-    #[cfg(target_os = "macos")]
-    let on_demand_rendering = std::env::var_os("ASCRY_MACOS_RENDER").as_deref()
-        != Some(std::ffi::OsStr::new("continuous"));
-    #[cfg(not(target_os = "macos"))]
-    let on_demand_rendering = false;
-    let mut transport = ViewerTransport::new(channel)?;
-    let request_depth = frame_request_depth(selection.mode);
-    let mut outstanding = VecDeque::with_capacity(request_depth);
-    let mut adaptation_warmup = request_depth;
-    while outstanding.len() < request_depth {
-        frame_request.clear();
-        write_frame_request(
-            FrameRequest {
-                target_fps: cadence.target_fps(),
-                target_bitrate_kbps: cadence.target_bitrate_bps() / 1_000,
-            },
-            &mut frame_request,
-        )?;
-        outstanding.push_back(Instant::now());
-        transport.sender.send(&frame_request)?;
-        requested_frames += 1;
-    }
-
-    let mut viewer_visible = true;
-    let mut last_control = Instant::now();
-    loop {
-        #[cfg(target_os = "macos")]
-        let wake_generation = macos_input::wake_generation();
-        #[cfg(target_os = "macos")]
-        let visible = window.as_ref().is_none_or(macos_input::is_visible);
-        #[cfg(not(target_os = "macos"))]
-        let visible = true; // Linux/Windows visibility observation is not tuned yet.
-        if visible != viewer_visible || last_control.elapsed() >= Duration::from_secs(5) {
-            let mut control = Vec::new();
-            ascry_protocol::write_video_control(visible, &mut control)?;
-            transport.sender.send(&control)?;
-            last_control = Instant::now();
-            viewer_visible = visible;
-        }
-        if viewer_visible {
-            while outstanding.len() < request_depth {
-                frame_request.clear();
-                write_frame_request(
-                    FrameRequest {
-                        target_fps: cadence.target_fps(),
-                        target_bitrate_kbps: cadence.target_bitrate_bps() / 1_000,
-                    },
-                    &mut frame_request,
-                )?;
-                outstanding.push_back(Instant::now());
-                transport.sender.send(&frame_request)?;
-                requested_frames += 1;
-            }
-        }
-        if let Some(driver) = driver.as_mut() {
-            input_state.record_poll();
-            if !driver.poll(
-                &mut transport.sender,
-                frame_size,
-                requested_frames,
-                window.as_ref(),
-            )? {
-                send_input(&mut transport.sender, InputEvent::ReleaseAll)?;
-                send_disconnect(&mut transport.sender)?;
-                return Ok(());
-            }
-        }
-        // Pump desktop events even when no complete video message has arrived.
-        // The reader retains partial encrypted records; timeouts here never retry
-        // a partially consumed Noise record or compromise message ordering.
-        #[cfg(target_os = "macos")]
-        let response = transport.receive(Duration::ZERO)?;
-        #[cfg(not(target_os = "macos"))]
-        let response = transport.receive(Duration::from_millis(4))?;
-        if response.is_none() {
-            #[cfg(target_os = "macos")]
-            macos_input::wait_for_events(wake_generation);
-            if let Some(active_window) = window.as_mut() {
-                active_window.update();
-                if !active_window.is_open() {
-                    send_input(&mut transport.sender, InputEvent::ReleaseAll)?;
-                    send_disconnect(&mut transport.sender)?;
-                    return Ok(());
-                }
-                match_host_aspect |=
-                    active_window.is_menu_pressed() == Some(MATCH_HOST_ASPECT_MENU_ID);
-                if let Some((width, height)) = frame_size.filter(|_| driver.is_none()) {
-                    input_state.poll(
-                        &mut transport.sender,
-                        active_window,
-                        width,
-                        height,
-                        ordered_keys,
-                    )?;
-                } else {
-                    ordered_keys.borrow_mut().clear();
-                }
-            }
-            continue;
-        }
-        let response = response.expect("complete frame above");
-        if message_type(&response)? == MessageType::VideoControl {
-            ascry_protocol::read_video_control(&response)?;
-            continue;
-        }
-        let requested_at = outstanding
-            .pop_front()
-            .ok_or("frame arrived without an outstanding request")?;
-        let mut response = response.as_slice();
-        let header = FrameHeader::read_from(&mut response)?;
-        if response.len() != usize::try_from(header.payload_length)? {
-            return Err("frame response does not match its declared payload length".into());
-        }
-        // Keep the host's two-frame pipeline full while this frame is decoded and drawn.
-        // Automation sends later so its capture barriers retain their request ordering.
-        if driver.is_none() && viewer_visible {
-            frame_request.clear();
-            write_frame_request(
-                FrameRequest {
-                    target_fps: cadence.target_fps(),
-                    target_bitrate_kbps: cadence.target_bitrate_bps() / 1_000,
-                },
-                &mut frame_request,
-            )?;
-            outstanding.push_back(Instant::now());
-            transport.sender.send(&frame_request)?;
-            requested_frames += 1;
-        }
-        let payload = response;
-        let decode_started = Instant::now();
-        let update = decoder.decode(header.codec, header.width, header.height, payload)?;
-        let decode_elapsed = decode_started.elapsed();
-        let changed = !matches!(&update, DecodedUpdate::Unchanged);
-        if changed {
-            interval_updates += 1;
-        }
-
-        if window.is_none() {
-            *window = Some(open_sized_viewer_window(
-                "Ascry — physical console",
-                usize::from(header.width),
-                usize::from(header.height),
-                true,
-            )?);
-        }
-        apply_decoded_update(&mut display_pixels, header.width, header.height, update)?;
-        if display_pixels.is_empty() {
-            return Err("host sent an unchanged marker before the initial frame".into());
-        }
-        if interval_frames == 0 {
-            ready();
-        }
-
-        let active_window = window.as_mut().expect("window was created above");
-        if !active_window.is_open() {
-            send_input(&mut transport.sender, InputEvent::ReleaseAll)?;
-            send_disconnect(&mut transport.sender)?;
-            return Ok(());
-        }
-        let submit_started = Instant::now();
-        // Update the native buffer pointer even while hidden: in-flight reference
-        // updates may replace storage that the native renderer still references.
-        if changed || (viewer_visible && !on_demand_rendering) {
-            active_window.update_with_buffer(
-                &display_pixels,
-                usize::from(header.width),
-                usize::from(header.height),
-            )?;
-        } else {
-            active_window.update();
-        }
-        #[cfg(target_os = "macos")]
-        if on_demand_rendering {
-            macos_input::render_on_demand(active_window, changed && viewer_visible)?;
-        }
-        let submit_elapsed = submit_started.elapsed();
-        frame_size = Some((header.width, header.height));
-        match_host_aspect |= active_window.is_menu_pressed() == Some(MATCH_HOST_ASPECT_MENU_ID);
-        if driver.is_none() {
-            input_state.poll(
-                &mut transport.sender,
-                active_window,
-                header.width,
-                header.height,
-                ordered_keys,
-            )?;
-        } else {
-            ordered_keys.borrow_mut().clear();
-        }
-        received_frames += 1;
-        if let Some(driver) = driver.as_mut() {
-            driver.frame(
-                received_frames,
-                &header,
-                &display_pixels,
-                driver::FrameTiming {
-                    decode: decode_elapsed,
-                    submit: submit_elapsed,
-                    request_age: requested_at.elapsed(),
-                },
-            )?;
-        }
-
-        let request_to_render = requested_at.elapsed();
-        if adaptation_warmup > 0 {
-            adaptation_warmup -= 1;
-        } else if cadence.observe(DeliverySample {
-            request_to_render: request_to_render
-                .saturating_sub(Duration::from_micros(u64::from(header.source_wait_micros))),
-            request_depth: u8::try_from(request_depth)?,
-            payload_bytes: header.payload_length,
-            changed,
-        }) {
-            adaptation_warmup = request_depth;
-            println!(
-                "adapted_target_fps={} adapted_target_bitrate_kbps={}",
-                cadence.target_fps(),
-                cadence.target_bitrate_bps() / 1_000
-            );
-        }
-
-        if driver.is_some() && viewer_visible {
-            frame_request.clear();
-            write_frame_request(
-                FrameRequest {
-                    target_fps: cadence.target_fps(),
-                    target_bitrate_kbps: cadence.target_bitrate_bps() / 1_000,
-                },
-                &mut frame_request,
-            )?;
-            outstanding.push_back(Instant::now());
-            transport.sender.send(&frame_request)?;
-            requested_frames += 1;
-        }
-
-        interval_frames += 1;
-        interval_megabits += f64::from(header.payload_length + 36) * 8.0 / 1_000_000.0;
-        let interval = interval_started.elapsed();
-        if interval >= Duration::from_secs(1) {
-            let fps = f64::from(interval_frames) / interval.as_secs_f64();
-            let updates_per_second = f64::from(interval_updates) / interval.as_secs_f64();
-            let megabits = interval_megabits / interval.as_secs_f64();
-            println!(
-                "poll_fps={fps:.1} update_fps={updates_per_second:.1} target_fps={} bandwidth_mbps={megabits:.2} capture_ms={:.1} encode_ms={:.1} request_to_render_ms={:.1} input_poll_max_ms={:.1}",
-                cadence.target_fps(),
-                f64::from(header.capture_micros) / 1_000.0,
-                f64::from(header.encode_micros) / 1_000.0,
-                request_to_render.as_secs_f64() * 1_000.0,
-                input_state.maximum_poll_gap.as_secs_f64() * 1_000.0,
-            );
-            current_title = viewer_title(fps, updates_per_second, cadence.target_fps(), megabits);
-            if driver.is_some() {
-                current_title.push_str(" — automation");
-            }
-            active_window.set_title(&current_title);
-            input_state.maximum_poll_gap = Duration::ZERO;
-            interval_started = Instant::now();
-            interval_frames = 0;
-            interval_updates = 0;
-            interval_megabits = 0.0;
-        }
-        if match_host_aspect {
-            match_host_aspect = false;
-            let (window_width, window_height) = active_window.get_size();
-            let position = active_window.get_position();
-            let (width, height) = closest_matching_aspect_size(
-                window_width,
-                window_height,
-                usize::from(header.width),
-                usize::from(header.height),
-            );
-            // minifb installs macOS menus at application scope and does not remove
-            // them when this window is replaced. Reinstalling here duplicates the
-            // Display menu after every snap; other platforms keep menus per window.
-            let install_menu = !cfg!(target_os = "macos");
-            let mut replacement =
-                open_sized_viewer_window(&current_title, width, height, install_menu)?;
-            replacement.set_position(position.0, position.1);
-            *window = Some(replacement);
-        }
-    }
+    viewer_app::run_viewer(address, identity, expected_host, reconnect_for, None)
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows", test))]
@@ -2134,97 +1609,6 @@ fn viewer_title(fps: f64, updates_per_second: f64, target_fps: u8, megabits: f64
     format!(
         "Ascry — physical console — {fps:.1}/{target_fps} fps — {updates_per_second:.1} updates/s — {megabits:.2} Mbit/s"
     )
-}
-
-#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
-#[derive(Default)]
-struct ViewerInputState {
-    #[cfg(not(target_os = "macos"))]
-    keys: std::collections::HashSet<minifb::Key>,
-    #[cfg(not(target_os = "macos"))]
-    buttons: [bool; 3],
-    #[cfg(not(target_os = "macos"))]
-    pointer: Option<(u16, u16)>,
-    #[cfg(not(target_os = "macos"))]
-    paste_chord_active: bool,
-    #[cfg(not(target_os = "macos"))]
-    was_active: bool,
-    last_poll: Option<Instant>,
-    maximum_poll_gap: Duration,
-    #[cfg(target_os = "macos")]
-    native: Option<macos_input::Input>,
-}
-
-#[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
-impl ViewerInputState {
-    fn record_poll(&mut self) {
-        let now = Instant::now();
-        if let Some(previous) = self.last_poll.replace(now) {
-            self.maximum_poll_gap = self.maximum_poll_gap.max(now.duration_since(previous));
-        }
-    }
-
-    fn poll(
-        &mut self,
-        sender: &mut impl MessageSender,
-        window: &mut minifb::Window,
-        width: u16,
-        height: u16,
-        ordered_keys: &OrderedKeyQueue,
-    ) -> Result<(), Box<dyn Error>> {
-        self.record_poll();
-        #[cfg(target_os = "macos")]
-        {
-            let _ = (width, height);
-            if !self
-                .native
-                .as_ref()
-                .is_some_and(|input| input.matches(window))
-            {
-                send_input(sender, InputEvent::ReleaseAll)?;
-                self.native = Some(macos_input::Input::new(window)?);
-            }
-            self.native
-                .as_mut()
-                .expect("native monitor installed")
-                .poll(sender)?;
-            ordered_keys.borrow_mut().clear();
-            Ok(())
-        }
-        #[cfg(not(target_os = "macos"))]
-        {
-            let active = viewer_is_active(window);
-            if active {
-                send_window_input(
-                    sender,
-                    window,
-                    width,
-                    height,
-                    &mut self.keys,
-                    &mut self.buttons,
-                    &mut self.pointer,
-                    &mut self.paste_chord_active,
-                    ordered_keys,
-                )?;
-            } else {
-                if self.was_active {
-                    send_input(sender, InputEvent::ReleaseAll)?;
-                    self.keys.clear();
-                    self.buttons.fill(false);
-                    self.pointer = None;
-                    self.paste_chord_active = false;
-                }
-                ordered_keys.borrow_mut().clear();
-            }
-            self.was_active = active;
-            Ok(())
-        }
-    }
-}
-
-#[cfg(any(target_os = "linux", target_os = "windows"))]
-fn viewer_is_active(window: &mut minifb::Window) -> bool {
-    window.is_active()
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
@@ -2284,158 +1668,6 @@ fn rgb_pixel(pixel: &[u8]) -> u32 {
     u32::from(pixel[0]) << 16 | u32::from(pixel[1]) << 8 | u32::from(pixel[2])
 }
 
-#[cfg(any(target_os = "linux", target_os = "windows"))]
-#[allow(
-    clippy::too_many_arguments,
-    clippy::too_many_lines,
-    reason = "input snapshots are explicit until the client state becomes its own type"
-)]
-fn send_window_input(
-    channel: &mut impl MessageSender,
-    window: &minifb::Window,
-    frame_width: u16,
-    frame_height: u16,
-    previous_keys: &mut std::collections::HashSet<minifb::Key>,
-    previous_buttons: &mut [bool; 3],
-    previous_pointer: &mut Option<(u16, u16)>,
-    paste_chord_active: &mut bool,
-    ordered_keys: &OrderedKeyQueue,
-) -> Result<(), Box<dyn Error>> {
-    use std::collections::HashSet;
-
-    use minifb::{MouseButton, MouseMode};
-
-    let current_keys: HashSet<_> = window.get_keys().into_iter().collect();
-    let paste_pressed = paste_shortcut_pressed(&current_keys);
-    if paste_pressed && !*paste_chord_active {
-        send_input(channel, InputEvent::ReleaseAll)?;
-        previous_keys.clear();
-        ordered_keys.borrow_mut().clear();
-        match local_clipboard_text() {
-            Ok(text) => {
-                let mut message = Vec::new();
-                write_clipboard_text(&text, &mut message)?;
-                channel.send(&message)?;
-                println!("sent authenticated clipboard text bytes={}", text.len());
-            }
-            Err(error) => eprintln!("could not paste local clipboard: {error}"),
-        }
-    }
-    if paste_pressed || *paste_chord_active {
-        *paste_chord_active = paste_pressed;
-        *previous_keys = current_keys;
-        return Ok(());
-    }
-    let missing_releases: Vec<_> = previous_keys.difference(&current_keys).copied().collect();
-    for key in missing_releases {
-        if let Some(usage) = key_to_hid_usage(key) {
-            send_input(
-                channel,
-                InputEvent::Key {
-                    usage,
-                    pressed: false,
-                },
-            )?;
-        }
-        previous_keys.remove(&key);
-    }
-    let missing_modifier_presses: Vec<_> = current_keys
-        .difference(previous_keys)
-        .copied()
-        .filter(|key| is_modifier_key(*key))
-        .collect();
-    for key in missing_modifier_presses {
-        if let Some(usage) = key_to_hid_usage(key) {
-            send_input(
-                channel,
-                InputEvent::Key {
-                    usage,
-                    pressed: true,
-                },
-            )?;
-            previous_keys.insert(key);
-        }
-    }
-    for event in ordered_keys.borrow_mut().drain(..) {
-        match event {
-            OrderedKeyEvent::Key(key, pressed) => {
-                if let Some(usage) = key_to_hid_usage(key) {
-                    send_input(channel, InputEvent::Key { usage, pressed })?;
-                    if pressed {
-                        previous_keys.insert(key);
-                    } else {
-                        previous_keys.remove(&key);
-                    }
-                }
-            }
-        }
-    }
-    if let Some((x, y)) = window.get_mouse_pos(MouseMode::Discard) {
-        let (window_width, window_height) = window.get_size();
-        let pointer = (
-            normalize_pointer(x, window_width, frame_width),
-            normalize_pointer(y, window_height, frame_height),
-        );
-        if *previous_pointer != Some(pointer) {
-            send_input(
-                channel,
-                InputEvent::PointerMove {
-                    x: pointer.0,
-                    y: pointer.1,
-                },
-            )?;
-            *previous_pointer = Some(pointer);
-        }
-    }
-    let buttons = [
-        (MouseButton::Left, PointerButton::Left),
-        (MouseButton::Middle, PointerButton::Middle),
-        (MouseButton::Right, PointerButton::Right),
-    ];
-    for (index, (local, remote)) in buttons.into_iter().enumerate() {
-        let pressed = window.get_mouse_down(local);
-        if pressed != previous_buttons[index] {
-            send_input(
-                channel,
-                InputEvent::PointerButton {
-                    button: remote,
-                    pressed,
-                },
-            )?;
-            previous_buttons[index] = pressed;
-        }
-    }
-    if let Some((horizontal, vertical)) = window.get_scroll_wheel() {
-        let horizontal = scroll_steps(horizontal);
-        let vertical = scroll_steps(vertical);
-        if horizontal != 0 || vertical != 0 {
-            send_input(
-                channel,
-                InputEvent::Scroll {
-                    horizontal,
-                    vertical,
-                },
-            )?;
-        }
-    }
-    Ok(())
-}
-
-#[cfg(any(target_os = "linux", target_os = "windows"))]
-fn is_modifier_key(key: minifb::Key) -> bool {
-    matches!(
-        key,
-        minifb::Key::LeftShift
-            | minifb::Key::RightShift
-            | minifb::Key::LeftCtrl
-            | minifb::Key::RightCtrl
-            | minifb::Key::LeftAlt
-            | minifb::Key::RightAlt
-            | minifb::Key::LeftSuper
-            | minifb::Key::RightSuper
-    )
-}
-
 #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
 fn local_clipboard_text() -> Result<String, Box<dyn Error>> {
     let mut clipboard = arboard::Clipboard::new()?;
@@ -2444,21 +1676,6 @@ fn local_clipboard_text() -> Result<String, Box<dyn Error>> {
         return Err("clipboard text must contain 1 to 1048576 UTF-8 bytes".into());
     }
     Ok(text)
-}
-
-#[cfg(any(test, target_os = "linux", target_os = "windows"))]
-fn paste_shortcut_pressed(keys: &std::collections::HashSet<minifb::Key>) -> bool {
-    keys.contains(&minifb::Key::V) && keys.iter().any(|key| paste_modifier(*key))
-}
-
-#[cfg(any(target_os = "linux", target_os = "windows"))]
-fn paste_modifier(key: minifb::Key) -> bool {
-    matches!(key, minifb::Key::LeftCtrl | minifb::Key::RightCtrl)
-}
-
-#[cfg(all(target_os = "macos", test))]
-fn paste_modifier(key: minifb::Key) -> bool {
-    matches!(key, minifb::Key::LeftSuper | minifb::Key::RightSuper)
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
@@ -2482,7 +1699,7 @@ fn send_disconnect(channel: &mut impl MessageSender) -> Result<(), Box<dyn Error
     clippy::cast_precision_loss,
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss,
-    reason = "minifb exposes bounded pointer and wheel positions as f32"
+    reason = "driver pointer coordinates are finite bounded floats"
 )]
 fn normalize_pointer(position: f32, window_extent: usize, _frame_extent: u16) -> u16 {
     if window_extent <= 1 {
@@ -2491,124 +1708,6 @@ fn normalize_pointer(position: f32, window_extent: usize, _frame_extent: u16) ->
     let maximum = (window_extent - 1) as f32;
     let normalized = position.clamp(0.0, maximum) / maximum * f32::from(u16::MAX);
     normalized.round() as u16
-}
-
-#[cfg(any(target_os = "linux", target_os = "windows"))]
-#[allow(
-    clippy::cast_possible_truncation,
-    reason = "the rounded wheel value is clamped to the i16 range before conversion"
-)]
-fn scroll_steps(value: f32) -> i16 {
-    value
-        .round()
-        .clamp(f32::from(i16::MIN), f32::from(i16::MAX)) as i16
-}
-
-#[cfg(any(target_os = "linux", target_os = "windows"))]
-#[allow(clippy::too_many_lines, reason = "explicit HID mapping is auditable")]
-fn key_to_hid_usage(key: minifb::Key) -> Option<u16> {
-    use minifb::Key;
-    const LETTERS: [Key; 26] = [
-        Key::A,
-        Key::B,
-        Key::C,
-        Key::D,
-        Key::E,
-        Key::F,
-        Key::G,
-        Key::H,
-        Key::I,
-        Key::J,
-        Key::K,
-        Key::L,
-        Key::M,
-        Key::N,
-        Key::O,
-        Key::P,
-        Key::Q,
-        Key::R,
-        Key::S,
-        Key::T,
-        Key::U,
-        Key::V,
-        Key::W,
-        Key::X,
-        Key::Y,
-        Key::Z,
-    ];
-    const DIGITS: [Key; 9] = [
-        Key::Key1,
-        Key::Key2,
-        Key::Key3,
-        Key::Key4,
-        Key::Key5,
-        Key::Key6,
-        Key::Key7,
-        Key::Key8,
-        Key::Key9,
-    ];
-    const FUNCTIONS: [Key; 12] = [
-        Key::F1,
-        Key::F2,
-        Key::F3,
-        Key::F4,
-        Key::F5,
-        Key::F6,
-        Key::F7,
-        Key::F8,
-        Key::F9,
-        Key::F10,
-        Key::F11,
-        Key::F12,
-    ];
-    if let Some(index) = LETTERS.iter().position(|candidate| *candidate == key) {
-        return Some(0x04 + u16::try_from(index).ok()?);
-    }
-    if let Some(index) = DIGITS.iter().position(|candidate| *candidate == key) {
-        return Some(0x1e + u16::try_from(index).ok()?);
-    }
-    if let Some(index) = FUNCTIONS.iter().position(|candidate| *candidate == key) {
-        return Some(0x3a + u16::try_from(index).ok()?);
-    }
-    Some(match key {
-        Key::Key0 => 0x27,
-        Key::Enter => 0x28,
-        Key::Escape => 0x29,
-        Key::Backspace => 0x2a,
-        Key::Tab => 0x2b,
-        Key::Space => 0x2c,
-        Key::Minus => 0x2d,
-        Key::Equal => 0x2e,
-        Key::LeftBracket => 0x2f,
-        Key::RightBracket => 0x30,
-        Key::Backslash => 0x31,
-        Key::Semicolon => 0x33,
-        Key::Apostrophe => 0x34,
-        Key::Backquote => 0x35,
-        Key::Comma => 0x36,
-        Key::Period => 0x37,
-        Key::Slash => 0x38,
-        Key::CapsLock => 0x39,
-        Key::Insert => 0x49,
-        Key::Home => 0x4a,
-        Key::PageUp => 0x4b,
-        Key::Delete => 0x4c,
-        Key::End => 0x4d,
-        Key::PageDown => 0x4e,
-        Key::Right => 0x4f,
-        Key::Left => 0x50,
-        Key::Down => 0x51,
-        Key::Up => 0x52,
-        Key::LeftCtrl => 0xe0,
-        Key::LeftShift => 0xe1,
-        Key::LeftAlt => 0xe2,
-        Key::LeftSuper => 0xe3,
-        Key::RightCtrl => 0xe4,
-        Key::RightShift => 0xe5,
-        Key::RightAlt => 0xe6,
-        Key::RightSuper => 0xe7,
-        _ => return None,
-    })
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
@@ -2623,10 +1722,7 @@ pub fn view(
 #[cfg(test)]
 mod tests {
     use super::source_wait_since;
-    use super::{
-        ascii_key, closest_matching_aspect_size, host_target_bitrate_bps, paste_shortcut_pressed,
-        viewer_title,
-    };
+    use super::{ascii_key, host_target_bitrate_bps, viewer_title};
     use std::time::{Duration, Instant};
 
     #[test]
@@ -2739,37 +1835,6 @@ mod tests {
         let _channel =
             SecureChannel::connect(TcpStream::connect(address).unwrap(), &client).unwrap();
         server.join().unwrap();
-    }
-
-    #[test]
-    fn aspect_snap_changes_the_closest_window_dimension() {
-        assert_eq!(
-            closest_matching_aspect_size(1_000, 700, 1_920, 1_080),
-            (1_000, 563)
-        );
-        assert_eq!(
-            closest_matching_aspect_size(800, 600, 1_280, 1_024),
-            (800, 640)
-        );
-        assert_eq!(
-            closest_matching_aspect_size(960, 540, 1_920, 1_080),
-            (960, 540)
-        );
-    }
-
-    #[test]
-    fn native_paste_shortcut_requires_v_and_the_platform_modifier() {
-        use std::collections::HashSet;
-
-        use minifb::Key;
-
-        #[cfg(target_os = "macos")]
-        let modifier = Key::LeftSuper;
-        #[cfg(any(target_os = "linux", target_os = "windows"))]
-        let modifier = Key::LeftCtrl;
-        assert!(paste_shortcut_pressed(&HashSet::from([modifier, Key::V])));
-        assert!(!paste_shortcut_pressed(&HashSet::from([modifier])));
-        assert!(!paste_shortcut_pressed(&HashSet::from([Key::V])));
     }
 
     #[test]
