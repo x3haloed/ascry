@@ -1,10 +1,20 @@
-#![allow(unsafe_code, reason = "audited Win32 SendInput boundary")]
+#![allow(unsafe_code, reason = "audited Win32 SendInput and desktop-switching boundary")]
 
 use std::collections::HashSet;
 use std::error::Error;
+use std::ffi::c_void;
+use std::time::{Duration, Instant};
 
 use ascry_protocol::{InputEvent, PointerButton};
-use windows::Win32::Foundation::POINT;
+use windows::Win32::Foundation::{
+    ERROR_ACCESS_DENIED, ERROR_SUCCESS, FreeLibrary, GetLastError, HANDLE, POINT,
+};
+use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+use windows::Win32::System::StationsAndDesktops::{
+    CloseDesktop, DESKTOP_ACCESS_FLAGS, DESKTOP_CONTROL_FLAGS, GetUserObjectInformationW, HDESK,
+    OpenInputDesktop, SetThreadDesktop, UOI_NAME,
+};
+use windows::Win32::System::SystemServices::MAXIMUM_ALLOWED;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT,
     KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_SCANCODE, MAPVK_VSC_TO_VK_EX,
@@ -14,10 +24,105 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     MOUSEINPUT, MapVirtualKeyW, SendInput,
 };
 use windows::Win32::UI::WindowsAndMessaging::GetCursorPos;
+use windows::core::{s, w};
 
 use crate::InputInjector;
 
+const DESKTOP_SYNC_INTERVAL: Duration = Duration::from_millis(75);
+const HID_DELETE_FORWARD: u16 = 0x4c;
+const HID_LEFT_CTRL: u16 = 0xe0;
+const HID_LEFT_ALT: u16 = 0xe2;
+const HID_RIGHT_CTRL: u16 = 0xe4;
+const HID_RIGHT_ALT: u16 = 0xe6;
+
+struct DesktopTracker {
+    owned_desktop: Option<HDESK>,
+    current_name: Option<String>,
+    last_checked: Option<Instant>,
+}
+
+impl DesktopTracker {
+    const fn new() -> Self {
+        Self {
+            owned_desktop: None,
+            current_name: None,
+            last_checked: None,
+        }
+    }
+
+    fn sync_if_due(&mut self, force: bool) -> Result<bool, Box<dyn Error>> {
+        if !force
+            && self
+                .last_checked
+                .is_some_and(|checked| checked.elapsed() < DESKTOP_SYNC_INTERVAL)
+        {
+            return Ok(false);
+        }
+        self.last_checked = Some(Instant::now());
+        unsafe {
+            let input_desktop = OpenInputDesktop(
+                DESKTOP_CONTROL_FLAGS(0),
+                false,
+                DESKTOP_ACCESS_FLAGS(MAXIMUM_ALLOWED),
+            )?;
+            let name = match read_desktop_name(input_desktop) {
+                Ok(name) => name,
+                Err(error) => {
+                    let _ = CloseDesktop(input_desktop);
+                    return Err(error);
+                }
+            };
+            if self.current_name.as_deref() == Some(name.as_str()) {
+                let _ = CloseDesktop(input_desktop);
+                return Ok(false);
+            }
+            if let Err(error) = SetThreadDesktop(input_desktop) {
+                let _ = CloseDesktop(input_desktop);
+                return Err(error.into());
+            }
+            let switched = self.current_name.is_some();
+            if let Some(previous) = self.owned_desktop.replace(input_desktop) {
+                let _ = CloseDesktop(previous);
+            }
+            self.current_name = Some(name);
+            Ok(switched)
+        }
+    }
+}
+
+impl Drop for DesktopTracker {
+    fn drop(&mut self) {
+        if let Some(desktop) = self.owned_desktop.take() {
+            unsafe {
+                let _ = CloseDesktop(desktop);
+            }
+        }
+    }
+}
+
+unsafe fn read_desktop_name(desktop: HDESK) -> Result<String, Box<dyn Error>> {
+    let mut buffer = [0_u16; 256];
+    let mut needed = 0_u32;
+    let byte_len = u32::try_from(std::mem::size_of_val(&buffer))?;
+    unsafe {
+        GetUserObjectInformationW(
+            HANDLE(desktop.0),
+            UOI_NAME,
+            Some(buffer.as_mut_ptr().cast::<c_void>()),
+            byte_len,
+            Some(&raw mut needed),
+        )?;
+    }
+    let units = usize::try_from(needed)? / std::mem::size_of::<u16>();
+    let end = buffer[..units.min(buffer.len())]
+        .iter()
+        .position(|&unit| unit == 0)
+        .unwrap_or_else(|| units.min(buffer.len()));
+    Ok(String::from_utf16_lossy(&buffer[..end]))
+}
+
 pub struct WindowsInput {
+    desktop: DesktopTracker,
     held_keys: HashSet<u16>,
     held_buttons: HashSet<PointerButton>,
     clipboard: Option<arboard::Clipboard>,
@@ -28,14 +133,38 @@ impl WindowsInput {
         if display.is_some() {
             return Err("named displays are not implemented by the Windows input backend".into());
         }
+        let mut desktop = DesktopTracker::new();
+        let _ = desktop.sync_if_due(true);
         Ok(Self {
+            desktop,
             held_keys: HashSet::new(),
             held_buttons: HashSet::new(),
             clipboard: None,
         })
     }
 
-    fn send_key(usage: u16, pressed: bool) -> Result<(), Box<dyn Error>> {
+    fn send_input(&mut self, input: INPUT) -> Result<(), Box<dyn Error>> {
+        let _ = self.desktop.sync_if_due(false);
+        if send_raw(input)? {
+            return Ok(());
+        }
+        // Retry once after forcibly re-checking the active input desktop so a
+        // Default <-> Winlogon switch between polls does not drop the event.
+        if self.desktop.sync_if_due(true).is_ok() && send_raw(input)? {
+            return Ok(());
+        }
+        let last_error = unsafe { GetLastError() };
+        // Windows UIPI and transient desktop switches report ERROR_ACCESS_DENIED
+        // (or ERROR_SUCCESS with 0 inserted events). Do not tear down the whole
+        // session over a single blocked event.
+        if last_error == ERROR_ACCESS_DENIED || last_error == ERROR_SUCCESS {
+            return Ok(());
+        }
+        let error = windows::core::Error::from(last_error);
+        Err(format!("SendInput inserted 0 of 1 requested events: {error}").into())
+    }
+
+    fn send_key(&mut self, usage: u16, pressed: bool) -> Result<(), Box<dyn Error>> {
         let (scan_code, extended) =
             hid_to_scan_code(usage).ok_or("unsupported Windows keyboard usage")?;
         let mut flags = KEYEVENTF_SCANCODE;
@@ -45,7 +174,7 @@ impl WindowsInput {
         if !pressed {
             flags |= KEYEVENTF_KEYUP;
         }
-        send(INPUT {
+        self.send_input(INPUT {
             r#type: INPUT_KEYBOARD,
             Anonymous: INPUT_0 {
                 ki: KEYBDINPUT {
@@ -57,7 +186,7 @@ impl WindowsInput {
         })
     }
 
-    fn send_button(button: PointerButton, pressed: bool) -> Result<(), Box<dyn Error>> {
+    fn send_button(&mut self, button: PointerButton, pressed: bool) -> Result<(), Box<dyn Error>> {
         let flags = match (button, pressed) {
             (PointerButton::Left, true) => MOUSEEVENTF_LEFTDOWN,
             (PointerButton::Left, false) => MOUSEEVENTF_LEFTUP,
@@ -66,21 +195,42 @@ impl WindowsInput {
             (PointerButton::Right, true) => MOUSEEVENTF_RIGHTDOWN,
             (PointerButton::Right, false) => MOUSEEVENTF_RIGHTUP,
         };
-        send_mouse(0, 0, 0, flags)
+        self.send_mouse(0, 0, 0, flags)
+    }
+
+    fn send_mouse(
+        &mut self,
+        dx: i32,
+        dy: i32,
+        data: u32,
+        flags: MOUSE_EVENT_FLAGS,
+    ) -> Result<(), Box<dyn Error>> {
+        self.send_input(INPUT {
+            r#type: INPUT_MOUSE,
+            Anonymous: INPUT_0 {
+                mi: MOUSEINPUT {
+                    dx,
+                    dy,
+                    mouseData: data,
+                    dwFlags: flags,
+                    ..MOUSEINPUT::default()
+                },
+            },
+        })
     }
 }
 
 impl InputInjector for WindowsInput {
     fn apply(&mut self, event: InputEvent) -> Result<(), Box<dyn Error>> {
         match event {
-            InputEvent::PointerMove { x, y } => send_mouse(
+            InputEvent::PointerMove { x, y } => self.send_mouse(
                 i32::from(x),
                 i32::from(y),
                 0,
                 MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
             )?,
             InputEvent::PointerButton { button, pressed } => {
-                Self::send_button(button, pressed)?;
+                self.send_button(button, pressed)?;
                 if pressed {
                     self.held_buttons.insert(button);
                 } else {
@@ -92,14 +242,21 @@ impl InputInjector for WindowsInput {
                 vertical,
             } => {
                 if vertical != 0 {
-                    send_mouse(0, 0, wheel_data(vertical), MOUSEEVENTF_WHEEL)?;
+                    self.send_mouse(0, 0, wheel_data(vertical), MOUSEEVENTF_WHEEL)?;
                 }
                 if horizontal != 0 {
-                    send_mouse(0, 0, wheel_data(horizontal), MOUSEEVENTF_HWHEEL)?;
+                    self.send_mouse(0, 0, wheel_data(horizontal), MOUSEEVENTF_HWHEEL)?;
                 }
             }
             InputEvent::Key { usage, pressed } => {
-                Self::send_key(usage, pressed)?;
+                if pressed && is_ctrl_alt_delete(&self.held_keys, usage) {
+                    // SendInput cannot synthesize the Secure Attention Sequence; release held
+                    // modifiers first and ask Winlogon for SAS via sas.dll.
+                    self.release_all()?;
+                    send_sas();
+                    return Ok(());
+                }
+                self.send_key(usage, pressed)?;
                 if pressed {
                     self.held_keys.insert(usage);
                 } else {
@@ -112,21 +269,25 @@ impl InputInjector for WindowsInput {
     }
 
     fn release_all(&mut self) -> Result<(), Box<dyn Error>> {
+        let _ = self.desktop.sync_if_due(false);
         let keys: Vec<_> = self.held_keys.drain().collect();
         for usage in keys {
-            Self::send_key(usage, false)?;
+            self.send_key(usage, false)?;
         }
         let buttons: Vec<_> = self.held_buttons.drain().collect();
         for button in buttons {
-            Self::send_button(button, false)?;
+            self.send_button(button, false)?;
         }
         Ok(())
     }
 
     fn pointer_position(&self) -> Result<Option<(i32, i32)>, Box<dyn Error>> {
         let mut point = POINT::default();
-        unsafe { GetCursorPos(&raw mut point)? };
-        Ok(Some((point.x, point.y)))
+        match unsafe { GetCursorPos(&raw mut point) } {
+            Ok(()) => Ok(Some((point.x, point.y))),
+            Err(error) if error.code() == ERROR_ACCESS_DENIED.to_hresult() => Ok(None),
+            Err(error) => Err(error.into()),
+        }
     }
 
     fn key_pressed(&self, usage: u16) -> Result<Option<bool>, Box<dyn Error>> {
@@ -147,16 +308,18 @@ impl InputInjector for WindowsInput {
     }
 
     fn paste_text(&mut self, text: &str) -> Result<(), Box<dyn Error>> {
+        let _ = self.desktop.sync_if_due(true);
         self.release_all()?;
         let clipboard = self.clipboard.get_or_insert(arboard::Clipboard::new()?);
         clipboard.set_text(text)?;
-        Self::send_key(0xe0, true)?;
-        let paste = Self::send_key(0x19, true)
-            .and_then(|()| Self::send_key(0x19, false))
-            .and_then(|()| Self::send_key(0xe0, false));
+        self.send_key(HID_LEFT_CTRL, true)?;
+        let paste = self
+            .send_key(0x19, true)
+            .and_then(|()| self.send_key(0x19, false))
+            .and_then(|()| self.send_key(HID_LEFT_CTRL, false));
         if paste.is_err() {
-            let _ = Self::send_key(0x19, false);
-            let _ = Self::send_key(0xe0, false);
+            let _ = self.send_key(0x19, false);
+            let _ = self.send_key(HID_LEFT_CTRL, false);
         }
         paste
     }
@@ -168,34 +331,34 @@ impl Drop for WindowsInput {
     }
 }
 
-fn send_mouse(dx: i32, dy: i32, data: u32, flags: MOUSE_EVENT_FLAGS) -> Result<(), Box<dyn Error>> {
-    send(INPUT {
-        r#type: INPUT_MOUSE,
-        Anonymous: INPUT_0 {
-            mi: MOUSEINPUT {
-                dx,
-                dy,
-                mouseData: data,
-                dwFlags: flags,
-                ..MOUSEINPUT::default()
-            },
-        },
-    })
+fn is_ctrl_alt_delete(held_keys: &HashSet<u16>, pressed_usage: u16) -> bool {
+    pressed_usage == HID_DELETE_FORWARD
+        && (held_keys.contains(&HID_LEFT_CTRL) || held_keys.contains(&HID_RIGHT_CTRL))
+        && (held_keys.contains(&HID_LEFT_ALT) || held_keys.contains(&HID_RIGHT_ALT))
+}
+
+fn send_sas() {
+    unsafe {
+        let Ok(module) = LoadLibraryW(w!("sas.dll")) else {
+            return;
+        };
+        if let Some(symbol) = GetProcAddress(module, s!("SendSAS")) {
+            let func: unsafe extern "system" fn(i32) = std::mem::transmute(symbol);
+            // FALSE (0): invoke as a LocalSystem service / session helper.
+            func(0);
+        }
+        let _ = FreeLibrary(module);
+    }
 }
 
 fn wheel_data(steps: i16) -> u32 {
     u32::from_ne_bytes(i32::from(steps).saturating_mul(120).to_ne_bytes())
 }
 
-fn send(input: INPUT) -> Result<(), Box<dyn Error>> {
+fn send_raw(input: INPUT) -> Result<bool, Box<dyn Error>> {
     let structure_size = i32::try_from(std::mem::size_of::<INPUT>())?;
     let sent = unsafe { SendInput(&[input], structure_size) };
-    if sent == 1 {
-        Ok(())
-    } else {
-        let error = windows::core::Error::from_thread();
-        Err(format!("SendInput inserted {sent} of 1 requested events: {error}").into())
-    }
+    Ok(sent == 1)
 }
 
 fn hid_to_scan_code(usage: u16) -> Option<(u16, bool)> {
@@ -252,7 +415,12 @@ fn hid_to_scan_code(usage: u16) -> Option<(u16, bool)> {
 
 #[cfg(test)]
 mod tests {
-    use super::hid_to_scan_code;
+    use std::collections::HashSet;
+
+    use super::{
+        HID_DELETE_FORWARD, HID_LEFT_ALT, HID_LEFT_CTRL, HID_RIGHT_ALT, HID_RIGHT_CTRL,
+        hid_to_scan_code, is_ctrl_alt_delete,
+    };
 
     #[test]
     fn common_hid_usages_map_to_set_one_scan_codes() {
@@ -261,5 +429,20 @@ mod tests {
         assert_eq!(hid_to_scan_code(0x28), Some((0x1c, false)));
         assert_eq!(hid_to_scan_code(0x4f), Some((0x4d, true)));
         assert_eq!(hid_to_scan_code(0xffff), None);
+    }
+
+    #[test]
+    fn detects_ctrl_alt_delete_chord() {
+        let mut held = HashSet::from([HID_LEFT_CTRL, HID_LEFT_ALT]);
+        assert!(is_ctrl_alt_delete(&held, HID_DELETE_FORWARD));
+        assert!(!is_ctrl_alt_delete(&held, 0x04));
+
+        held.clear();
+        held.insert(HID_RIGHT_CTRL);
+        held.insert(HID_RIGHT_ALT);
+        assert!(is_ctrl_alt_delete(&held, HID_DELETE_FORWARD));
+
+        held.remove(&HID_RIGHT_ALT);
+        assert!(!is_ctrl_alt_delete(&held, HID_DELETE_FORWARD));
     }
 }

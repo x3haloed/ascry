@@ -26,6 +26,8 @@ mod network;
 mod pairing;
 mod service;
 mod stream;
+#[cfg(any(target_os = "windows", test))]
+mod windows_console;
 #[cfg(target_os = "windows")]
 mod windows_h264;
 
@@ -503,31 +505,43 @@ fn main() {
             }
             return;
         }
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "windows"))]
         Some(command) if command == std::ffi::OsStr::new("install-console-host") => {
             let Some(config) = arguments.next() else {
                 exit_with_usage("install-console-host requires CONFIG_PATH");
             };
-            if let Err(error) = linux_console::install(Path::new(&config)) {
+            #[cfg(target_os = "linux")]
+            let result = linux_console::install(Path::new(&config));
+            #[cfg(target_os = "windows")]
+            let result = windows_console::install(Path::new(&config));
+            if let Err(error) = result {
                 eprintln!("console installation failed: {error}");
                 std::process::exit(1);
             }
             return;
         }
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "windows"))]
         Some(command) if command == std::ffi::OsStr::new("supervise-console") => {
-            if let Err(error) = linux_console::supervise() {
+            #[cfg(target_os = "linux")]
+            let result = linux_console::supervise();
+            #[cfg(target_os = "windows")]
+            let result = windows_console::supervise();
+            if let Err(error) = result {
                 eprintln!("console supervisor failed: {error}");
                 std::process::exit(1);
             }
             return;
         }
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "windows"))]
         Some(command) if command == std::ffi::OsStr::new("serve-console-session") => {
             let Some(config) = arguments.next() else {
                 exit_with_usage("serve-console-session requires CONFIG_PATH");
             };
-            if let Err(error) = linux_console::session(Path::new(&config)) {
+            #[cfg(target_os = "linux")]
+            let result = linux_console::session(Path::new(&config));
+            #[cfg(target_os = "windows")]
+            let result = windows_console::session(Path::new(&config));
+            if let Err(error) = result {
                 eprintln!("console session failed: {error}");
                 std::process::exit(1);
             }

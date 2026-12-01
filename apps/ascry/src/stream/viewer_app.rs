@@ -618,6 +618,48 @@ impl ViewerApp {
         }
     }
 
+    fn send_ctrl_alt_del(&mut self, event_loop: &ActiveEventLoop) {
+        let SessionPhase::Active(session) = &mut self.phase else {
+            return;
+        };
+        let sequence = [
+            InputEvent::ReleaseAll,
+            InputEvent::Key {
+                usage: 0xe0,
+                pressed: true,
+            },
+            InputEvent::Key {
+                usage: 0xe2,
+                pressed: true,
+            },
+            InputEvent::Key {
+                usage: 0x4c,
+                pressed: true,
+            },
+            InputEvent::Key {
+                usage: 0x4c,
+                pressed: false,
+            },
+            InputEvent::Key {
+                usage: 0xe2,
+                pressed: false,
+            },
+            InputEvent::Key {
+                usage: 0xe0,
+                pressed: false,
+            },
+            InputEvent::ReleaseAll,
+        ];
+        session.input.clear_local_state();
+        for event in sequence {
+            if let Err(error) = send_input(&mut session.transport.sender, event) {
+                let established = session.established;
+                self.handle_session_error(event_loop, established, error);
+                return;
+            }
+        }
+    }
+
     fn render_frame(&mut self, event_loop: &ActiveEventLoop) {
         let initial_projection = self.current_projection();
         let surface_size = self
@@ -626,18 +668,27 @@ impl ViewerApp {
             .map_or((0, 0), GpuPresenter::surface_size);
         let frame_size = self.presenter.as_ref().and_then(GpuPresenter::frame_size);
 
+        let session_active = matches!(self.phase, SessionPhase::Active(_));
         let sidebar_frame =
             if let (Some(window), Some(sidebar)) = (self.window.as_ref(), self.sidebar.as_mut()) {
                 Some(sidebar.prepare(
                     window,
                     surface_size,
                     frame_size,
+                    session_active,
                     &mut self.lens,
                     initial_projection,
                 ))
             } else {
                 None
             };
+
+        if sidebar_frame
+            .as_ref()
+            .is_some_and(|frame| frame.send_ctrl_alt_del)
+        {
+            self.send_ctrl_alt_del(event_loop);
+        }
 
         // Recompute projection immediately if the minimap or zoom slider moved so the
         // left canvas updates on the exact same frame with zero lag.

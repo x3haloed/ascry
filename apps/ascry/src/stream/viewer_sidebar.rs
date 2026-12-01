@@ -22,6 +22,7 @@ pub(super) struct SidebarFrame {
     pub screen_descriptor: egui_wgpu::ScreenDescriptor,
     pub minimap_rect_px: Option<PixelRect>,
     pub lens_changed: bool,
+    pub send_ctrl_alt_del: bool,
 }
 
 impl SidebarFrame {
@@ -93,6 +94,7 @@ impl ViewerSidebar {
         window: &Window,
         surface_size: (u32, u32),
         frame_size: Option<(u16, u16)>,
+        session_active: bool,
         lens: &mut LensState,
         projection: LensProjection,
     ) -> SidebarFrame {
@@ -103,6 +105,7 @@ impl ViewerSidebar {
         let before_zoom = lens.zoom;
         let before_center = (lens.center_x, lens.center_y);
         let minimap_rect_pts = frame_size.map(|_| layout.map_rect);
+        let mut send_ctrl_alt_del = false;
 
         let full_output = self.context.run(raw_input, |ctx| {
             // Paint the dark sidebar background around (not over!) the live GPU minimap rect
@@ -165,8 +168,10 @@ impl ViewerSidebar {
                         layout.controls_rect,
                         layout.inner_width,
                         frame_size,
+                        session_active,
                         lens,
                         projection,
+                        &mut send_ctrl_alt_del,
                     );
                 });
         });
@@ -196,6 +201,7 @@ impl ViewerSidebar {
             },
             minimap_rect_px,
             lens_changed,
+            send_ctrl_alt_del,
         }
     }
 }
@@ -255,15 +261,18 @@ fn compute_sidebar_layout(
 #[allow(
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss,
-    reason = "egui slider uses f32 and rounded non-negative viewport dimensions fit in u32"
+    clippy::too_many_arguments,
+    reason = "egui slider uses f32, rounded viewport dimensions fit in u32, and controls share layout state"
 )]
 fn draw_zoom_controls(
     ui: &mut egui::Ui,
     controls_rect: egui::Rect,
     inner_width: f32,
     frame_size: Option<(u16, u16)>,
+    session_active: bool,
     lens: &mut LensState,
     projection: LensProjection,
+    send_ctrl_alt_del: &mut bool,
 ) {
     ui.scope_builder(egui::UiBuilder::new().max_rect(controls_rect), |ui| {
         ui.spacing_mut().item_spacing = egui::vec2(6.0, 10.0);
@@ -333,6 +342,14 @@ fn draw_zoom_controls(
         ui.separator();
         ui.add_space(2.0);
         ui.checkbox(&mut lens.edge_push, "Edge-push");
+        ui.add_space(4.0);
+        let cad = ui.add_enabled(
+            session_active,
+            egui::Button::new("Send Ctrl+Alt+Del").min_size(egui::vec2(inner_width, 28.0)),
+        );
+        if cad.clicked() {
+            *send_ctrl_alt_del = true;
+        }
     });
 }
 

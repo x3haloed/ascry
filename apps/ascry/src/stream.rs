@@ -201,6 +201,8 @@ impl HostVideoSource for CpuVideoSource {
 struct WindowsHardwareVideoSource {
     capture: Box<dyn ascry_capture::D3d11CaptureSource>,
     encoder: Option<crate::windows_h264::HardwareH264Encoder>,
+    encoder_device_generation: Option<u64>,
+    encoder_dimensions: Option<(u16, u16)>,
     startup_bitrate: u32,
     maximum_fps: u8,
 }
@@ -298,13 +300,32 @@ impl HostVideoSource for WindowsHardwareVideoSource {
         let started = Instant::now();
         let frame = self.capture.capture_d3d11()?;
         let captured = Instant::now();
+        let encoder_stale = self.encoder_device_generation != Some(frame.device_generation)
+            || self.encoder_dimensions != Some((frame.width, frame.height));
+        if encoder_stale {
+            // Drop the previous Media Foundation encoder before creating a new one so GPU
+            // encoder sessions and D3D11 device references are released cleanly.
+            self.encoder = None;
+            self.encoder_device_generation = None;
+            self.encoder_dimensions = None;
+        }
         let encoder = match &mut self.encoder {
             Some(encoder) => encoder,
-            slot @ None => slot.insert(crate::windows_h264::HardwareH264Encoder::new(
-                &frame,
-                self.startup_bitrate,
-                self.maximum_fps,
-            )?),
+            slot @ None => {
+                let initial_bitrate = if target_bitrate_bps == 0 {
+                    self.startup_bitrate
+                } else {
+                    target_bitrate_bps
+                };
+                let created = crate::windows_h264::HardwareH264Encoder::new(
+                    &frame,
+                    initial_bitrate,
+                    self.maximum_fps,
+                )?;
+                self.encoder_device_generation = Some(frame.device_generation);
+                self.encoder_dimensions = Some((frame.width, frame.height));
+                slot.insert(created)
+            }
         };
         encoder.set_bitrate(target_bitrate_bps)?;
         let update = encoder.encode(&frame)?;
@@ -365,12 +386,21 @@ fn open_host_video_source(
     }
     #[cfg(target_os = "windows")]
     if mode == MediaMode::H264 {
-        return Ok(Box::new(WindowsHardwareVideoSource {
-            capture: ascry_capture::open_d3d11_physical_console()?,
-            encoder: None,
-            startup_bitrate: DEFAULT_VIDEO_BITRATE_BPS,
-            maximum_fps,
-        }));
+        match ascry_capture::open_d3d11_physical_console() {
+            Ok(capture) => {
+                return Ok(Box::new(WindowsHardwareVideoSource {
+                    capture,
+                    encoder: None,
+                    encoder_device_generation: None,
+                    encoder_dimensions: None,
+                    startup_bitrate: DEFAULT_VIDEO_BITRATE_BPS,
+                    maximum_fps,
+                }));
+            }
+            Err(error) => {
+                eprintln!("Windows D3D11 Desktop Duplication unavailable: {error}; using software");
+            }
+        }
     }
     let encoder: Box<dyn ascry_media::VideoEncoder> = match mode {
         MediaMode::AdaptiveQoi => Box::new(AdaptiveQoiEncoder::default()),
@@ -403,6 +433,10 @@ pub fn serve(
     if crate::linux_console::supervised() {
         listener.set_nonblocking(true)?;
     }
+    #[cfg(target_os = "windows")]
+    if crate::windows_console::supervised() {
+        listener.set_nonblocking(true)?;
+    }
     let mut log_file = match log_path {
         Some(path) => Some(OpenOptions::new().create(true).append(true).open(path)?),
         None => None,
@@ -417,6 +451,10 @@ pub fn serve(
         if crate::linux_console::stopping() {
             return Ok(());
         }
+        #[cfg(target_os = "windows")]
+        if crate::windows_console::stopping() {
+            return Ok(());
+        }
         let (client, peer) = match listener.accept() {
             Ok(connection) => connection,
             Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
@@ -427,6 +465,8 @@ pub fn serve(
         };
         #[cfg(target_os = "linux")]
         crate::linux_console::track_socket(Some(&client))?;
+        #[cfg(target_os = "windows")]
+        crate::windows_console::track_socket(Some(&client))?;
         match serve_client(
             client,
             peer,
@@ -444,6 +484,8 @@ pub fn serve(
         }
         #[cfg(target_os = "linux")]
         crate::linux_console::track_socket(None)?;
+        #[cfg(target_os = "windows")]
+        crate::windows_console::track_socket(None)?;
     }
 }
 
@@ -471,6 +513,9 @@ fn serve_client(
     display: Option<&str>,
     log_file: &mut Option<std::fs::File>,
 ) -> Result<(), Box<dyn Error>> {
+    // Winsock inherits nonblocking mode from a nonblocking TcpListener;
+    // normalize accepted sockets back to blocking mode for Noise I/O.
+    client.set_nonblocking(false)?;
     client.set_nodelay(true)?;
     client.set_read_timeout(Some(SESSION_IO_TIMEOUT))?;
     client.set_write_timeout(Some(SESSION_IO_TIMEOUT))?;
@@ -866,7 +911,7 @@ fn observe_input(
     {
         host_log(
             log_file,
-            &format!("remote key released at physical-console usage={usage} pressed={pressed}"),
+            &format!("remote key released at physical-console pressed={pressed}"),
         );
     }
     Ok(())

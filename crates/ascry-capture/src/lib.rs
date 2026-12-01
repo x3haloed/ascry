@@ -80,6 +80,9 @@ pub struct D3d11CaptureFrame {
     pub width: u16,
     pub height: u16,
     pub changed: bool,
+    /// Monotonically incremented whenever Desktop Duplication recreates its D3D11 device
+    /// (for example after a `Default` <-> `Winlogon` desktop switch or mode change).
+    pub device_generation: u64,
 }
 
 /// Windows capture extension used only by GPU-native media implementations.

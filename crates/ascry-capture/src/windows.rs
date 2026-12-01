@@ -14,6 +14,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 use crate::{CaptureSource, Frame};
 
+mod desktop;
 mod dxgi;
 
 struct ScreenDc(HDC);
@@ -42,7 +43,7 @@ struct SelectedBitmap {
     previous: HGDIOBJ,
 }
 
-struct GdiCapture {
+struct GdiSurface {
     _selected: SelectedBitmap,
     memory: MemoryDc,
     screen: ScreenDc,
@@ -53,6 +54,11 @@ struct GdiCapture {
     height: i32,
     frame_width: u16,
     frame_height: u16,
+}
+
+struct GdiCapture {
+    desktop: desktop::DesktopTracker,
+    surface: GdiSurface,
 }
 
 impl Drop for SelectedBitmap {
@@ -79,6 +85,13 @@ pub(super) fn open_d3d11() -> Result<Box<dyn crate::D3d11CaptureSource>, Box<dyn
 }
 
 fn open_gdi() -> Result<Box<dyn CaptureSource>, Box<dyn Error>> {
+    let mut desktop = desktop::DesktopTracker::new();
+    let _ = desktop.sync_input_desktop();
+    let surface = open_gdi_surface()?;
+    Ok(Box::new(GdiCapture { desktop, surface }))
+}
+
+fn open_gdi_surface() -> Result<GdiSurface, Box<dyn Error>> {
     unsafe {
         let origin_x = GetSystemMetrics(SM_XVIRTUALSCREEN);
         let origin_y = GetSystemMetrics(SM_YVIRTUALSCREEN);
@@ -132,7 +145,7 @@ fn open_gdi() -> Result<Box<dyn CaptureSource>, Box<dyn Error>> {
             bitmap,
             previous,
         };
-        Ok(Box::new(GdiCapture {
+        Ok(GdiSurface {
             _selected: selected,
             memory,
             screen,
@@ -143,32 +156,42 @@ fn open_gdi() -> Result<Box<dyn CaptureSource>, Box<dyn Error>> {
             height,
             frame_width,
             frame_height,
-        }))
+        })
     }
 }
 
 impl CaptureSource for GdiCapture {
     fn capture(&mut self) -> Result<Frame, Box<dyn Error>> {
+        let switched = matches!(self.desktop.sync_input_desktop(), Ok(true));
+        let metrics_changed = unsafe {
+            GetSystemMetrics(SM_XVIRTUALSCREEN) != self.surface.origin_x
+                || GetSystemMetrics(SM_YVIRTUALSCREEN) != self.surface.origin_y
+                || GetSystemMetrics(SM_CXVIRTUALSCREEN) != self.surface.width
+                || GetSystemMetrics(SM_CYVIRTUALSCREEN) != self.surface.height
+        };
+        if switched || metrics_changed {
+            self.surface = open_gdi_surface()?;
+        }
         unsafe {
             BitBlt(
-                self.memory.0,
+                self.surface.memory.0,
                 0,
                 0,
-                self.width,
-                self.height,
-                Some(self.screen.0),
-                self.origin_x,
-                self.origin_y,
+                self.surface.width,
+                self.surface.height,
+                Some(self.surface.screen.0),
+                self.surface.origin_x,
+                self.surface.origin_y,
                 SRCCOPY | CAPTUREBLT,
             )?;
-            let pixel_count = usize::from(self.frame_width)
-                .checked_mul(usize::from(self.frame_height))
+            let pixel_count = usize::from(self.surface.frame_width)
+                .checked_mul(usize::from(self.surface.frame_height))
                 .ok_or("Windows desktop dimensions overflow")?;
-            let bgra = std::slice::from_raw_parts(self.bits, pixel_count * 4);
+            let bgra = std::slice::from_raw_parts(self.surface.bits, pixel_count * 4);
             let rgb = bgra_to_rgb(bgra);
             Ok(Frame {
-                width: self.frame_width,
-                height: self.frame_height,
+                width: self.surface.frame_width,
+                height: self.surface.frame_height,
                 rgb,
             })
         }
