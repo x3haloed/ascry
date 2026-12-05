@@ -2,6 +2,9 @@
 **Ascry** — /əˈskraɪ/ — **uh-SCRY**
 to see afar
 
+<img width="1392" height="904" alt="Screenshot 2026-12-04 at 8 49 36 PM" src="https://github.com/user-attachments/assets/384fd72b-a3ad-47b9-9da6-fbaf85771729" />
+<img width="1392" height="904" alt="Screenshot 2026-12-04 at 8 49 14 PM" src="https://github.com/user-attachments/assets/01ec94c8-cb31-480c-99f0-1b7dced08ba7" />
+
 Ascry is an open-source remote desktop for accessing your own computers. The
 publication-ready target is any-to-any hosting and connection across macOS,
 Windows, and popular Linux distributions, from high-performance local streaming
