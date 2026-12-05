@@ -204,12 +204,37 @@ impl ViewerApp {
         }
     }
 
+    fn sidebar_visible(&self) -> bool {
+        if self.sidebar.is_none() {
+            return false;
+        }
+        let surface_size = self
+            .presenter
+            .as_ref()
+            .map_or((0, 0), GpuPresenter::surface_size);
+        let frame_size = self.presenter.as_ref().and_then(GpuPresenter::frame_size);
+        let scale = self.window.as_ref().map_or(1.0, |w| w.scale_factor());
+        ViewerSidebar::should_show(surface_size, scale, frame_size)
+    }
+
+    fn sync_sidebar_visibility(&mut self) {
+        if !self.sidebar_visible() {
+            self.lens.zoom = super::viewer_gpu::MIN_ZOOM;
+            self.lens.center_x = 0.5;
+            self.lens.center_y = 0.5;
+            self.last_edge_push_tick = None;
+            if let Some(sidebar) = self.sidebar.as_mut() {
+                sidebar.clear_drag();
+            }
+        }
+    }
+
     fn canvas_size_px(&self) -> (u32, u32) {
         let Some(presenter) = self.presenter.as_ref() else {
             return (0, 0);
         };
         let (surface_w, surface_h) = presenter.surface_size();
-        let sidebar_w = if self.sidebar.is_some() {
+        let sidebar_w = if self.sidebar_visible() {
             let scale = self.window.as_ref().map_or(1.0, |w| w.scale_factor());
             ViewerSidebar::width_px(surface_w, scale)
         } else {
@@ -231,7 +256,7 @@ impl ViewerApp {
     }
 
     fn pointer_in_sidebar(&self) -> bool {
-        if self.sidebar.is_none() {
+        if !self.sidebar_visible() {
             return false;
         }
         let (canvas_w, _) = self.canvas_size_px();
@@ -527,6 +552,7 @@ impl ViewerApp {
 
     fn step_edge_push(&mut self, event_loop: &ActiveEventLoop) -> bool {
         let can_push = self.driver.is_none()
+            && self.sidebar_visible()
             && self.window_focused
             && self.is_viewer_visible()
             && !self
@@ -579,7 +605,8 @@ impl ViewerApp {
         if self.driver.is_some() {
             return;
         }
-        let sidebar_owns_pointer = is_pointer_event
+        let sidebar_owns_pointer = self.sidebar_visible()
+            && is_pointer_event
             && (self.pointer_in_sidebar()
                 || self
                     .sidebar
@@ -661,6 +688,8 @@ impl ViewerApp {
     }
 
     fn render_frame(&mut self, event_loop: &ActiveEventLoop) {
+        self.sync_sidebar_visibility();
+        let show_sidebar = self.sidebar_visible();
         let initial_projection = self.current_projection();
         let surface_size = self
             .presenter
@@ -669,19 +698,20 @@ impl ViewerApp {
         let frame_size = self.presenter.as_ref().and_then(GpuPresenter::frame_size);
 
         let session_active = matches!(self.phase, SessionPhase::Active(_));
-        let sidebar_frame =
-            if let (Some(window), Some(sidebar)) = (self.window.as_ref(), self.sidebar.as_mut()) {
-                Some(sidebar.prepare(
-                    window,
-                    surface_size,
-                    frame_size,
-                    session_active,
-                    &mut self.lens,
-                    initial_projection,
-                ))
-            } else {
-                None
-            };
+        let sidebar_frame = if show_sidebar
+            && let (Some(window), Some(sidebar)) = (self.window.as_ref(), self.sidebar.as_mut())
+        {
+            Some(sidebar.prepare(
+                window,
+                surface_size,
+                frame_size,
+                session_active,
+                &mut self.lens,
+                initial_projection,
+            ))
+        } else {
+            None
+        };
 
         if sidebar_frame
             .as_ref()
@@ -816,7 +846,7 @@ impl ApplicationHandler<ViewerWake> for ViewerApp {
                 | WindowEvent::MouseInput { .. }
                 | WindowEvent::MouseWheel { .. }
         );
-        let forward_to_sidebar = is_pointer_event
+        let forward_to_sidebar = (self.sidebar_visible() && is_pointer_event)
             || matches!(
                 &event,
                 WindowEvent::Focused(_)
@@ -838,6 +868,7 @@ impl ApplicationHandler<ViewerWake> for ViewerApp {
                 if let Some(presenter) = self.presenter.as_mut() {
                     presenter.resize(size.width, size.height);
                 }
+                self.sync_sidebar_visibility();
                 if let Some(window) = self.window.as_ref() {
                     window.request_redraw();
                 }
@@ -848,6 +879,9 @@ impl ApplicationHandler<ViewerWake> for ViewerApp {
                 {
                     let size = window.inner_size();
                     presenter.resize(size.width, size.height);
+                }
+                self.sync_sidebar_visibility();
+                if let Some(window) = self.window.as_ref() {
                     window.request_redraw();
                 }
             }

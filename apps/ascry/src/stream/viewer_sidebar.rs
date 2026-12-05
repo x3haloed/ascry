@@ -65,6 +65,30 @@ impl ViewerSidebar {
         }
     }
 
+    /// Shows the sidebar only when the window's logical dimensions cannot fit all
+    /// remote pixels at 1:1 readable scale; hides automatically once the full window can.
+    #[must_use]
+    pub fn should_show(
+        surface_size: (u32, u32),
+        scale_factor: f64,
+        frame_size: Option<(u16, u16)>,
+    ) -> bool {
+        let Some((frame_w, frame_h)) = frame_size else {
+            return false;
+        };
+        if surface_size.0 == 0 || surface_size.1 == 0 {
+            return false;
+        }
+        let scale = scale_factor.max(1.0);
+        let window_logical_w = f64::from(surface_size.0) / scale;
+        let window_logical_h = f64::from(surface_size.1) / scale;
+        window_logical_w + 0.5 < f64::from(frame_w) || window_logical_h + 0.5 < f64::from(frame_h)
+    }
+
+    pub fn clear_drag(&mut self) {
+        self.minimap_drag_offset = None;
+    }
+
     #[allow(
         clippy::cast_possible_truncation,
         clippy::cast_sign_loss,
@@ -482,7 +506,43 @@ fn minimap_grab_offset(pointer_u: f64, pointer_v: f64, uv: UvRect) -> (f64, f64)
 
 #[cfg(test)]
 mod tests {
-    use super::{UvRect, minimap_grab_offset};
+    use super::{UvRect, ViewerSidebar, minimap_grab_offset};
+
+    #[test]
+    fn sidebar_shows_only_when_window_is_smaller_than_remote_pixels() {
+        // Before first frame arrives, keep sidebar hidden.
+        assert!(!ViewerSidebar::should_show((2560, 1520), 2.0, None));
+        // 14" Retina MacBook (1512x982 logical = 3024x1964 physical) viewing 2560x1440 host -> show.
+        assert!(ViewerSidebar::should_show(
+            (3024, 1964),
+            2.0,
+            Some((2560, 1440))
+        ));
+        // 14" Retina MacBook (1280x760 logical = 2560x1520 physical) viewing 1280x720 host -> hide.
+        assert!(!ViewerSidebar::should_show(
+            (2560, 1520),
+            2.0,
+            Some((1280, 720))
+        ));
+        // Shrinking the window below 1280x720 logical -> show again.
+        assert!(ViewerSidebar::should_show(
+            (2000, 1520),
+            2.0,
+            Some((1280, 720))
+        ));
+        // 1x 2560x1440 monitor fitting a 2560x1440 host exactly -> hide.
+        assert!(!ViewerSidebar::should_show(
+            (2560, 1440),
+            1.0,
+            Some((2560, 1440))
+        ));
+        // 1x 2560x1440 monitor resized slightly shorter than 1440 -> show.
+        assert!(ViewerSidebar::should_show(
+            (2560, 1300),
+            1.0,
+            Some((2560, 1440))
+        ));
+    }
 
     #[test]
     fn minimap_grab_preserves_offset_inside_box_and_centers_outside() {
