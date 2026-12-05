@@ -33,6 +33,31 @@ The repository pins the Rust channel in `rust-toolchain.toml` and dependency
 resolution in `Cargo.lock`. Platform signing, notarization, installer creation,
 and long-term release retention remain alpha distribution work.
 
+## macOS releases
+
+Releases are built and signed on a maintainer's Mac, not in CI. From a clean,
+pushed `main`:
+
+```sh
+packaging/macos/release.sh
+```
+
+The script reads the version from `apps/ascry/Cargo.toml`, builds
+`Ascry-VERSION-macos-arm64.zip` and `Ascry-VERSION-macos-universal.zip` plus
+`SHA256SUMS.txt` in `dist/`, and publishes them as GitHub release `vVERSION`
+with the GitHub CLI (`gh`). It refuses to publish uncommitted or unpushed
+source or a version that already has a release, so bump the version before
+each release. Pass `--no-upload` to build the same archives locally without
+publishing.
+
+Signing uses `ASCRY_CODESIGN_IDENTITY` when set, otherwise the first
+`Apple Development` identity in the keychain. That certificate gives the app a
+stable designated requirement, so Screen Recording and Accessibility grants
+survive updates until the certificate itself is renewed. Release builds remap
+the home directory and checkout path out of compiled paths, use a separate
+`target/release-package` directory, and fail if any home-directory path remains
+in the binary.
+
 ## macOS local signing
 
 `packaging/macos/package-app.sh` defaults to ad-hoc signing (`-`), which pins

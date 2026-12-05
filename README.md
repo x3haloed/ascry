@@ -68,15 +68,19 @@ ascry.exe benchmark-hardware-h264 1920 1080 120 20000000
 
 ### Portable macOS app
 
-Build an ad-hoc-signed universal app for Apple Silicon and Intel Macs:
+Build an ad-hoc-signed universal app for Apple Silicon and Intel Macs (pass
+`arm64` instead for an Apple Silicon-only build):
 
 ```sh
 ./packaging/macos/package-app.sh
 ```
 
-The resulting `dist/Ascry-macos-universal.zip` can be moved to another Mac,
-unzipped, and dragged into Applications. Because this preview is not notarized,
-macOS may require the first launch through **Control-click → Open**.
+The resulting `dist/Ascry-VERSION-macos-universal.zip` can be moved to another
+Mac, unzipped, and dragged into Applications. Published builds are attached to
+the repository's GitHub releases; see [docs/builds.md](docs/builds.md#macos-releases).
+Because this preview is not notarized, macOS blocks the first launch of a
+downloaded copy; allow it under **System Settings → Privacy & Security → Open
+Anyway**.
 Choosing **Allow access to this Mac** installs and starts the per-user host
 automatically; a separate terminal installation is not required. On macOS,
 Ascry verifies Screen Recording and Accessibility permission first and does not
